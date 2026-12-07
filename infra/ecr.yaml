@@ -1,0 +1,183 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Gatehouse container repositories. One private ECR repository per service,
+  immutable tags, scan on push, AES-256 encryption, and a lifecycle policy that
+  keeps release images long enough to roll back. This stack creates no real
+  account values; everything is derived from the parameters and the calling
+  account.
+
+Parameters:
+  ProjectSlug:
+    Type: String
+    Default: gatehouse
+    AllowedPattern: "^[a-z][a-z0-9]*$"
+    Description: Lowercase project slug used in stack/resource tags.
+  ApiRepositoryName:
+    Type: String
+    Default: gatehouse/api
+    AllowedPattern: "^[a-z0-9][a-z0-9._/-]*$"
+    Description: ECR repository name for the API image (from platform.config.yaml).
+  WebRepositoryName:
+    Type: String
+    Default: gatehouse/web
+    AllowedPattern: "^[a-z0-9][a-z0-9._/-]*$"
+    Description: ECR repository name for the web image.
+  TaggedImageRetentionCount:
+    Type: Number
+    Default: 40
+    MinValue: 5
+    MaxValue: 200
+    Description: >
+      Number of tagged images to retain per repository. Keep this comfortably
+      above the rollback window; 40 releases at a normal cadence is months.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: Project
+        Parameters:
+          - ProjectSlug
+          - ApiRepositoryName
+          - WebRepositoryName
+      - Label:
+          default: Retention
+        Parameters:
+          - TaggedImageRetentionCount
+
+Resources:
+  ApiRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RepositoryName: !Ref ApiRepositoryName
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      # Deletes the repository contents with the stack so `teardown.sh` is
+      # actually complete. Release images are still retained by the lifecycle
+      # policy while the stack is alive.
+      EmptyOnDelete: true
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "ecr:*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+      LifecyclePolicy:
+        LifecyclePolicyText: !Sub |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Expire untagged images after 14 days",
+                "selection": {
+                  "tagStatus": "untagged",
+                  "countType": "sinceImagePushed",
+                  "countUnit": "days",
+                  "countNumber": 14
+                },
+                "action": { "type": "expire" }
+              },
+              {
+                "rulePriority": 2,
+                "description": "Retain the most recent ${TaggedImageRetentionCount} tagged release images for rollback",
+                "selection": {
+                  "tagStatus": "tagged",
+                  "countType": "imageCount",
+                  "countNumber": ${TaggedImageRetentionCount}
+                },
+                "action": { "type": "expire" }
+              }
+            ]
+          }
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  WebRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RepositoryName: !Ref WebRepositoryName
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      EmptyOnDelete: true
+      RepositoryPolicyText:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "ecr:*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+      LifecyclePolicy:
+        LifecyclePolicyText: !Sub |
+          {
+            "rules": [
+              {
+                "rulePriority": 1,
+                "description": "Expire untagged images after 14 days",
+                "selection": {
+                  "tagStatus": "untagged",
+                  "countType": "sinceImagePushed",
+                  "countUnit": "days",
+                  "countNumber": 14
+                },
+                "action": { "type": "expire" }
+              },
+              {
+                "rulePriority": 2,
+                "description": "Retain the most recent ${TaggedImageRetentionCount} tagged release images for rollback",
+                "selection": {
+                  "tagStatus": "tagged",
+                  "countType": "imageCount",
+                  "countNumber": ${TaggedImageRetentionCount}
+                },
+                "action": { "type": "expire" }
+              }
+            ]
+          }
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+        - Key: ManagedBy
+          Value: CloudFormation
+
+Outputs:
+  Registry:
+    Description: ECR registry host for this account and region.
+    Value: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com"
+  ApiRepositoryName:
+    Description: API repository name (no registry host).
+    Value: !Ref ApiRepositoryName
+  ApiRepositoryUri:
+    Description: Full API repository URI.
+    Value: !GetAtt ApiRepository.RepositoryUri
+  ApiRepositoryArn:
+    Description: API repository ARN, used to scope IAM policies.
+    Value: !GetAtt ApiRepository.Arn
+  WebRepositoryName:
+    Description: Web repository name (no registry host).
+    Value: !Ref WebRepositoryName
+  WebRepositoryUri:
+    Description: Full web repository URI.
+    Value: !GetAtt WebRepository.RepositoryUri
+  WebRepositoryArn:
+    Description: Web repository ARN, used to scope IAM policies.
+    Value: !GetAtt WebRepository.Arn

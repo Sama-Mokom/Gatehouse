@@ -267,3 +267,332 @@ jobs:
       aws_role_arn: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
       aws_region: ${{ vars.AWS_REGION }}
       aws_account_id: ${{ vars.AWS_ACCOUNT_ID }}
+
+  scan-release:
+    name: scan published digests
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch) &&
+      needs.publish-images-api.result == 'success' &&
+      needs.publish-images-web.result == 'success'
+    needs: [config, publish-images-api, publish-images-web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      scan_status: ${{ steps.gate.outputs.scan_status }}
+    env:
+      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      API_DIGEST: ${{ needs.publish-images-api.outputs.digest }}
+      WEB_DIGEST: ${{ needs.publish-images-web.outputs.digest }}
+    steps:
+      - name: Configure the read-only scan role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_SCAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gatehouse-scan-${{ github.run_id }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+        with:
+          mask-aws-account-id: true
+
+      - name: Resolve repository names from the validated contract
+        env:
+          IMAGES: ${{ needs.config.outputs.images }}
+        run: |
+          set -Eeuo pipefail
+          api_repository="$(jq -r '.[] | select(.name == "api") | .repository' <<<"$IMAGES")"
+          web_repository="$(jq -r '.[] | select(.name == "web") | .repository' <<<"$IMAGES")"
+          printf 'API_REPOSITORY=%s\n' "$api_repository" >>"$GITHUB_ENV"
+          printf 'WEB_REPOSITORY=%s\n' "$web_repository" >>"$GITHUB_ENV"
+
+      - name: Validate the published digests
+        run: |
+          set -Eeuo pipefail
+          for digest in "$API_DIGEST" "$WEB_DIGEST"; do
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::a publish job returned a malformed digest"
+              exit 1
+            fi
+          done
+
+      - name: Pull the exact published API digest
+        run: docker pull "${REGISTRY}/${API_REPOSITORY}@${API_DIGEST}"
+
+      - name: Pull the exact published web digest
+        run: docker pull "${REGISTRY}/${WEB_REPOSITORY}@${WEB_DIGEST}"
+
+      - name: Scan API image (gate)
+        id: scan_api
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.API_REPOSITORY }}@${{ needs.publish-images-api.outputs.digest }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Scan web image (gate)
+        id: scan_web
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.WEB_REPOSITORY }}@${{ needs.publish-images-web.outputs.digest }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Write API SARIF (never gates)
+        if: always()
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.API_REPOSITORY }}@${{ needs.publish-images-api.outputs.digest }}
+          format: sarif
+          output: trivy-api.sarif
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Write web SARIF (never gates)
+        if: always()
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.WEB_REPOSITORY }}@${{ needs.publish-images-web.outputs.digest }}
+          format: sarif
+          output: trivy-web.sarif
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Upload the release scan reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-scan-${{ github.sha }}
+          path: trivy-*.sarif
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Enforce the release scan gate
+        id: gate
+        env:
+          API_OUTCOME: ${{ steps.scan_api.outcome }}
+          WEB_OUTCOME: ${{ steps.scan_web.outcome }}
+        run: |
+          set -Eeuo pipefail
+          status="passed"
+          for outcome in "$API_OUTCOME" "$WEB_OUTCOME"; do
+            if [ "$outcome" != "success" ]; then
+              status="failed"
+            fi
+          done
+          if [ "$status" != "passed" ]; then
+            echo "::error::a published digest failed the CRITICAL/HIGH gate; no manifest will be written"
+            exit 1
+          fi
+          echo "scan_status=passed" >>"$GITHUB_OUTPUT"
+
+      - name: Summarise the release scan
+        if: always()
+        run: |
+          {
+            echo "## Release scan"
+            echo
+            echo "- release: \`${{ github.sha }}\`"
+            echo "- API digest: \`${API_DIGEST}\`"
+            echo "- Web digest: \`${WEB_DIGEST}\`"
+            echo "- gate: \`${{ steps.scan_api.outcome }}\` / \`${{ steps.scan_web.outcome }}\`"
+            echo "- report artifact: \`release-scan-${{ github.sha }}\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  release-manifest:
+    name: release manifest
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch) &&
+      needs.scan-release.outputs.scan_status == 'passed'
+    needs: [config, publish-images-api, publish-images-web, scan-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SHA: ${{ github.sha }}
+      PROJECT: ${{ needs.config.outputs.project }}
+      BRANCH: ${{ needs.config.outputs.release_branch }}
+      PARAMETER_PREFIX: ${{ needs.config.outputs.parameter_prefix }}
+      IMAGES: ${{ needs.config.outputs.images }}
+      API_DIGEST: ${{ needs.publish-images-api.outputs.digest }}
+      WEB_DIGEST: ${{ needs.publish-images-web.outputs.digest }}
+      SCAN_STATUS: ${{ needs.scan-release.outputs.scan_status }}
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate the release SHA and digests
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::release SHA must be exactly 40 lowercase hex characters"
+            exit 1
+          fi
+          git cat-file -e "${SHA}^{commit}"
+          for digest in "$API_DIGEST" "$WEB_DIGEST"; do
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::a published digest is malformed"
+              exit 1
+            fi
+          done
+
+      - name: Configure the publish role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gatehouse-manifest-${{ github.run_id }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Verify each digest exists in ECR under the release tag
+        run: |
+          set -Eeuo pipefail
+          for name in api web; do
+            if [ "$name" = "api" ]; then
+              digest="$API_DIGEST"
+            else
+              digest="$WEB_DIGEST"
+            fi
+            repository="$(jq -r --arg name "$name" '.[] | select(.name == $name) | .repository' <<<"$IMAGES")"
+            published="$(aws ecr describe-images \
+              --repository-name "$repository" \
+              --image-ids imageTag="$SHA" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text)"
+            if [ "$published" != "$digest" ]; then
+              echo "::error::ECR digest for ${name} does not match the published digest"
+              exit 1
+            fi
+          done
+
+      - name: Fetch the release-branch tip explicitly
+        id: tip
+        run: |
+          set -Eeuo pipefail
+          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+          tip="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+          if [[ ! "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::could not resolve the release-branch tip"
+            exit 1
+          fi
+          echo "sha=$tip" >>"$GITHUB_OUTPUT"
+
+      - name: Build the release manifest
+        run: |
+          set -Eeuo pipefail
+          created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          digests="$(jq -cn --arg api "$API_DIGEST" --arg web "$WEB_DIGEST" '{api: $api, web: $web}')"
+          jq -cn \
+            --arg project "$PROJECT" \
+            --arg sha "$SHA" \
+            --arg ref "refs/heads/${BRANCH}" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg created_at "$created_at" \
+            --argjson images "$IMAGES" \
+            --argjson digests "$digests" \
+            --arg scan_status "$SCAN_STATUS" \
+            --arg report_artifact "release-scan-${SHA}" \
+            '{
+              schema: 1,
+              project: $project,
+              sha: $sha,
+              ref: $ref,
+              run_id: $run_id,
+              run_attempt: $run_attempt,
+              created_at: $created_at,
+              images: (
+                $images
+                | map({
+                    key: .name,
+                    value: {
+                      repository: .repository,
+                      tag: $sha,
+                      digest: $digests[.name]
+                    }
+                  })
+                | from_entries
+              ),
+              scan: { status: $scan_status, report_artifact: $report_artifact }
+            }' >release.json
+          jq -e --arg sha "$SHA" '.schema == 1 and .sha == $sha' release.json >/dev/null
+
+      - name: Publish the manifest to SSM
+        run: |
+          set -Eeuo pipefail
+          aws ssm put-parameter \
+            --name "${PARAMETER_PREFIX}/releases/${SHA}" \
+            --type String \
+            --overwrite \
+            --value "$(cat release.json)"
+
+      - name: Mark latest only when this is the release-branch tip
+        id: latest
+        env:
+          TIP: ${{ steps.tip.outputs.sha }}
+        run: |
+          set -Eeuo pipefail
+          if [ "$SHA" = "$TIP" ]; then
+            aws ssm put-parameter \
+              --name "${PARAMETER_PREFIX}/staging/latest" \
+              --type String \
+              --value "$SHA" \
+              --overwrite
+            echo "updated=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "updated=false" >>"$GITHUB_OUTPUT"
+            echo "The release is not the current tip; /staging/latest was not changed."
+          fi
+
+      - name: Upload the release manifest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-manifest-${{ github.sha }}
+          path: release.json
+          retention-days: 90
+
+      - name: Write the release summary
+        run: |
+          {
+            echo "## Release manifest"
+            echo
+            echo "- release: \`${{ github.sha }}\`"
+            echo "- run: \`${{ github.run_id }}\` attempt \`${{ github.run_attempt }}\`"
+            echo "- latest updated: \`${{ steps.latest.outputs.updated }}\`"
+            echo "- scan status: \`${SCAN_STATUS}\`"
+            echo "- scan artifact: \`release-scan-${{ github.sha }}\`"
+            echo
+            echo '```json'
+            jq . release.json
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+

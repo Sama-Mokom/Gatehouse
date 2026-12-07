@@ -1,0 +1,168 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  The EC2 runtime identity for the Gatehouse staging host. The instance profile
+  combines SSM managed-instance access, pull-only ECR access on the two project
+  repositories, permission to write one deployment parameter, and optionally
+  the narrow recovery permissions. It cannot push an image or change a release.
+
+Parameters:
+  ProjectSlug:
+    Type: String
+    Default: gatehouse
+    AllowedPattern: "^[a-z][a-z0-9]*$"
+  DisplayName:
+    Type: String
+    Default: Gatehouse
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9-]*$"
+  ApiRepositoryName:
+    Type: String
+    Default: gatehouse/api
+  WebRepositoryName:
+    Type: String
+    Default: gatehouse/web
+  ParameterPrefix:
+    Type: String
+    Default: /gatehouse
+    AllowedPattern: "^/[a-z][a-z0-9]*(/[a-z0-9-]+)*$"
+  RecoveryStackEnabled:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Grant the optional backup/recovery permissions from infra/backup.yaml.
+  BackupBucketArn:
+    Type: String
+    Default: ""
+    Description: Required only when RecoveryStackEnabled is true.
+  BackupKeyArn:
+    Type: String
+    Default: ""
+    Description: Customer-managed KMS key ARN from the recovery stack.
+  BackupTopicArn:
+    Type: String
+    Default: ""
+    Description: SNS topic ARN from the recovery stack.
+  BackupMetricNamespace:
+    Type: String
+    Default: Gatehouse/Backup
+    AllowedPattern: "^[A-Za-z0-9/._-]+$"
+
+Conditions:
+  EnableRecovery: !Equals [!Ref RecoveryStackEnabled, "true"]
+
+Metadata:
+  cfn-lint:
+    config:
+      # These ARNs are used only when RecoveryStackEnabled is true; an empty
+      # default is intentional so the recovery module remains optional.
+      ignore_checks:
+        - W1030
+        - W1031
+
+Resources:
+  RuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${DisplayName}Runtime"
+      Description: Pull images, report the deployed release, and serve the host.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+      ManagedPolicyArns:
+        # Fleet Manager, Session Manager, and the SSM agent control plane.
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: PullProjectImages
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrAuthorizationToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                # Registry-scoped API; AWS does not support resource scoping.
+                Resource: "*"
+              - Sid: PullOnlyNoPush
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ApiRepositoryName}"
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${WebRepositoryName}"
+        - PolicyName: ReportDeployedRelease
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOnlyLastDeployed
+                Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/staging/last-deployed-sha"
+        - !If
+          - EnableRecovery
+          - PolicyName: RecoveryCapture
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Sid: ReadWriteRecoveryPrefix
+                  Effect: Allow
+                  Action:
+                    - s3:ListBucket
+                  Resource:
+                    - !Ref BackupBucketArn
+                - Sid: ReadWriteRecoveryObjects
+                  Effect: Allow
+                  Action:
+                    - s3:GetObject
+                    - s3:PutObject
+                  Resource:
+                    - !Sub "${BackupBucketArn}/*"
+                - Sid: UseTheRecoveryKey
+                  Effect: Allow
+                  Action:
+                    - kms:Decrypt
+                    - kms:Encrypt
+                    - kms:GenerateDataKey
+                  Resource:
+                    - !Ref BackupKeyArn
+                - Sid: PublishBackupAlerts
+                  Effect: Allow
+                  Action:
+                    - sns:Publish
+                  Resource:
+                    - !Ref BackupTopicArn
+                - Sid: PublishBackupMetric
+                  Effect: Allow
+                  Action:
+                    - cloudwatch:PutMetricData
+                  Resource: "*"
+                  Condition:
+                    StringEquals:
+                      cloudwatch:namespace: !Ref BackupMetricNamespace
+          - !Ref "AWS::NoValue"
+
+  RuntimeInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${DisplayName}RuntimeProfile"
+      Roles:
+        - !Ref RuntimeRole
+
+Outputs:
+  RuntimeRoleArn:
+    Description: Runtime role ARN.
+    Value: !GetAtt RuntimeRole.Arn
+  InstanceProfileName:
+    Description: Attach this instance profile to the staging EC2 instance.
+    Value: !Ref RuntimeInstanceProfile
+  InstanceProfileArn:
+    Description: Instance profile ARN.
+    Value: !GetAtt RuntimeInstanceProfile.Arn

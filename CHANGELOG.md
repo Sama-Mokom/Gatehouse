@@ -22,5 +22,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - One reusable image-build workflow backed by one composite build recipe, with
   permission-separated validation and publish jobs, OCI provenance and SBOM on
   publication, and reproducibility hash artifacts.
+- CloudFormation for private immutable ECR repositories, the GitHub OIDC
+  provider, and the publisher, scanner, and deployer roles.
+- A separate runtime role and instance profile with pull-only ECR access and a
+  single writable deployment parameter.
+- Published-digest scanning with SARIF artifacts and a blocking CRITICAL/HIGH
+  gate, plus the validated release manifest written to SSM Parameter Store and
+  the explicit release-branch tip check for `/staging/latest`.
+- Idempotent infrastructure teardown script in dependency order.
 
 [Unreleased]: https://github.com/OWNER/REPO/compare/v1.0.0...HEAD

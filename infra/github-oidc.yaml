@@ -1,0 +1,280 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Gatehouse GitHub OIDC provider and the three CI identities: publisher,
+  scanner, and deployer. Each role is trusted by one exact GitHub subject. No
+  access key is created anywhere. The runtime identity is a separate stack
+  because EC2, not GitHub, assumes it.
+
+Parameters:
+  ProjectSlug:
+    Type: String
+    Default: gatehouse
+    AllowedPattern: "^[a-z][a-z0-9]*$"
+  DisplayName:
+    Type: String
+    Default: Gatehouse
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9-]*$"
+    Description: Role-name prefix; must match platform.config.yaml display_name.
+  GitHubOwner:
+    Type: String
+    AllowedPattern: "^[A-Za-z0-9_.-]+$"
+    Description: GitHub user or organisation that owns the repository.
+  GitHubRepository:
+    Type: String
+    AllowedPattern: "^[A-Za-z0-9_.-]+$"
+    Description: Repository name only (no owner, no URL).
+  ReleaseBranch:
+    Type: String
+    Default: main
+    AllowedPattern: "^[A-Za-z0-9][A-Za-z0-9._/-]*$"
+  EnvironmentName:
+    Type: String
+    Default: staging
+    AllowedPattern: "^[a-z][a-z0-9-]*$"
+    Description: Exact GitHub environment name; the deployer subject depends on it.
+  ApiRepositoryName:
+    Type: String
+    Default: gatehouse/api
+  WebRepositoryName:
+    Type: String
+    Default: gatehouse/web
+  ParameterPrefix:
+    Type: String
+    Default: /gatehouse
+    AllowedPattern: "^/[a-z][a-z0-9]*(/[a-z0-9-]+)*$"
+  SsmDocumentName:
+    Type: String
+    Default: Gatehouse-DeployStaging
+    AllowedPattern: "^[A-Za-z0-9_.-]{3,128}$"
+  StagingInstanceId:
+    Type: String
+    AllowedPattern: "^i-[0-9a-f]{8,17}$"
+    Description: >
+      Exact instance the deployer may target. Find it after creating the host:
+      aws ec2 describe-instances --filters Name=tag:Name,Values=<slug>-staging
+  CreateOIDCProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >
+      Set to false when the account already has an OIDC provider for
+      token.actions.githubusercontent.com, then supply ExistingOIDCProviderArn.
+  ExistingOIDCProviderArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::[0-9]{12}:oidc-provider/token\\.actions\\.githubusercontent\\.com$"
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+
+Rules:
+  ExistingProviderRequired:
+    RuleCondition: !Equals [!Ref CreateOIDCProvider, "false"]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ExistingOIDCProviderArn, ""]]
+        AssertDescription: ExistingOIDCProviderArn is required when CreateOIDCProvider is false.
+
+Resources:
+  GitHubOIDCProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      # AWS no longer validates this thumbprint for GitHub's current
+      # certificate chain, but CloudFormation documents the property. The value
+      # is the long-published GitHub Actions thumbprint.
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+  PublisherRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${DisplayName}Publisher"
+      Description: Build and publish images, then write the release manifest.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                - !Ref ExistingOIDCProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                # Exact subject: a branch ref, never a URL and never a wildcard.
+                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubOwner}/${GitHubRepository}:ref:refs/heads/${ReleaseBranch}"
+      Policies:
+        - PolicyName: PublishProjectImages
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrAuthorizationToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                # Registry-scoped API; AWS does not support resource scoping.
+                Resource: "*"
+              - Sid: PushAndInspectProjectImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:DescribeImages
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ApiRepositoryName}"
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${WebRepositoryName}"
+              - Sid: WriteReleaseState
+                Effect: Allow
+                Action:
+                  - ssm:PutParameter
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/releases/*"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/staging/latest"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+  ScannerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${DisplayName}Scanner"
+      Description: Read-only vulnerability scanning of published images and release state.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                - !Ref ExistingOIDCProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                # Scheduled workflows run from the default branch. This project
+                # requires the release branch to be the default branch; if a fork
+                # does otherwise, give the scanner its own environment and use an
+                # environment subject here (documented in docs/security.md).
+                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubOwner}/${GitHubRepository}:ref:refs/heads/${ReleaseBranch}"
+      Policies:
+        - PolicyName: ScanPublishedImages
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: EcrAuthorizationToken
+                Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Sid: PullProjectImages
+                Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ApiRepositoryName}"
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${WebRepositoryName}"
+              - Sid: ReadReleaseState
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/releases/*"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/staging/last-deployed-sha"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+  DeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${DisplayName}Deployer"
+      Description: Resolve and verify a release, then send one restricted SSM command.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+                - !Ref ExistingOIDCProviderArn
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                # The GitHub environment is the security boundary. This exact
+                # subject is what makes approval meaningful.
+                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubOwner}/${GitHubRepository}:environment:${EnvironmentName}"
+      Policies:
+        - PolicyName: VerifyRelease
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InspectImageDigests
+                Effect: Allow
+                Action:
+                  - ecr:DescribeImages
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${ApiRepositoryName}"
+                  - !Sub "arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/${WebRepositoryName}"
+              - Sid: ReadReleaseParameters
+                Effect: Allow
+                Action:
+                  - ssm:GetParameter
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/releases/*"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/staging/latest"
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${ParameterPrefix}/staging/last-deployed-sha"
+        - PolicyName: TriggerFixedDeployment
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: SendOnlyTheDeploymentDocument
+                Effect: Allow
+                Action:
+                  - ssm:SendCommand
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:document/${SsmDocumentName}"
+                  - !Sub "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${StagingInstanceId}"
+              - Sid: ReadCommandInvocation
+                Effect: Allow
+                Action:
+                  - ssm:GetCommandInvocation
+                # GetCommandInvocation does not support useful resource scoping:
+                # the command ID is generated at send time. Command access is
+                # still constrained by the SendCommand resource above.
+                Resource: "*"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+Outputs:
+  GitHubOIDCProviderArn:
+    Description: ARN of the GitHub OIDC provider (created or supplied).
+    Value: !If
+      - CreateProvider
+      - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+      - !Ref ExistingOIDCProviderArn
+  PublisherRoleArn:
+    Description: Set the AWS_PUBLISH_ROLE_ARN repository variable to this value.
+    Value: !GetAtt PublisherRole.Arn
+  ScannerRoleArn:
+    Description: Set the AWS_SCAN_ROLE_ARN repository variable to this value.
+    Value: !GetAtt ScannerRole.Arn
+  DeployerRoleArn:
+    Description: Set the AWS_DEPLOY_ROLE_ARN staging environment variable to this value.
+    Value: !GetAtt DeployerRole.Arn
