@@ -25,7 +25,11 @@ Usage: infra/teardown.sh --confirm delete-<slug> [options]
 Stacks are deleted in this order:
   1. recovery stack (if present)
   2. OIDC roles
-  3. ECR repositories
+  3. runtime role and instance profile
+  4. ECR repositories
+
+Terminate the EC2 instance first. Deleting its role while it is running leaves
+the instance unable to pull images or report deployments.
 EOF
 }
 
@@ -62,17 +66,18 @@ fi
 
 RECOVERY_STACK="${STACK_PREFIX}-backup"
 OIDC_STACK="${STACK_PREFIX}-oidc"
+RUNTIME_STACK="${STACK_PREFIX}-runtime"
 ECR_STACK="${STACK_PREFIX}-ecr"
 
 printf 'This will delete the following CloudFormation stacks in %s:\n' "$REGION"
-for stack in "$RECOVERY_STACK" "$OIDC_STACK" "$ECR_STACK"; do
+for stack in "$RECOVERY_STACK" "$OIDC_STACK" "$RUNTIME_STACK" "$ECR_STACK"; do
     printf '  - %s (if it exists)\n' "$stack"
 done
 printf '\nThe ECR repositories are emptied on delete. Deployed containers keep running,\n'
 printf 'but the host will not be able to pull those digests again, and rollback by\n'
 printf 'digest becomes impossible. Take a backup or accept that loss.\n\n'
 
-for stack in "$RECOVERY_STACK" "$OIDC_STACK" "$ECR_STACK"; do
+for stack in "$RECOVERY_STACK" "$OIDC_STACK" "$RUNTIME_STACK" "$ECR_STACK"; do
     status="$(aws cloudformation describe-stacks \
         --region "$REGION" \
         --stack-name "$stack" \

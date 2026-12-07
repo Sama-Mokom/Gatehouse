@@ -1,0 +1,18 @@
+title = "Gatehouse secret scanning"
+
+[extend]
+# Keep the upstream rules and add repository-specific allowances below.
+useDefault = true
+
+[allowlist]
+description = "Synthetic test vectors, documentation placeholders, and example env files"
+paths = [
+  '''.github/scripts/tests/.*''',
+  '''docs/.*''',
+  '''deploy/env/.*\.example''',
+  '''DEVOPS_PLATFORM_REBUILD_PROMPT\.md''',
+]
+regexes = [
+  # The validator test deliberately feeds a well-known fake access key ID.
+  '''AKIA1234567890ABCDEF''',
+]

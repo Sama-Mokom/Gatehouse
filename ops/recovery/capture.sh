@@ -23,13 +23,17 @@ ensure_dirs
 STOPPED=0
 TMP_DIR=""
 FINAL_DIR=""
+RUN_OFFSITE="false"
 
 usage() {
     cat <<EOF
-Usage: ${0##*/}
+Usage: ${0##*/} [--offsite]
 
 Captures one backup set under ${BACKUP_ROOT}. Requires ${BACKUP_ENV} and a
 running staging stack. Run as root.
+
+  --offsite   after a successful capture, upload and verify it off-host
+              (the systemd timer uses this mode)
 EOF
 }
 
@@ -57,6 +61,7 @@ trap on_error ERR
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --offsite) RUN_OFFSITE="true"; shift ;;
         --help|-h) usage; exit 0 ;;
         *) die "unknown argument: $1" ;;
     esac
@@ -220,3 +225,17 @@ chmod 0600 "$SUCCESS_MARKER"
 
 metric "BackupCaptureFailed" 0
 printf 'capture: wrote %s\n' "$FINAL_DIR"
+
+if [ "$RUN_OFFSITE" = "true" ]; then
+    if [ -x "${SCRIPT_DIR}/<PROJECT_SLUG>-backup-offsite" ]; then
+        offsite="${SCRIPT_DIR}/<PROJECT_SLUG>-backup-offsite"
+    elif [ -x "${SCRIPT_DIR}/offsite.sh" ]; then
+        offsite="${SCRIPT_DIR}/offsite.sh"
+    else
+        die "cannot find the off-site script next to ${0##*/}"
+    fi
+    # Release the advisory lock before handing off; the off-site script takes
+    # the same lock for its own operation.
+    flock -u 9
+    "$offsite" --set "$FINAL_DIR"
+fi

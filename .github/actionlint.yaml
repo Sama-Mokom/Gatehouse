@@ -1,0 +1,8 @@
+# actionlint configuration.
+#
+# GitHub exposes the outputs of a locally called reusable workflow through
+# `needs.<job>.outputs`, but actionlint's static type model treats those caller
+# jobs as having no outputs. These ignores cover only that known false positive:
+# every referenced output is declared in the called workflow.
+ignore:
+  - 'property "(images|project|display_name|release_branch|environment|parameter_prefix|region|ssm_document|ssm_document_version|lockfiles|digest|scan_status|has_deployment|matrix)" is not defined in object type \{\}'

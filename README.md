@@ -1,14 +1,22 @@
 # Gatehouse
 
+[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![Security scan](https://github.com/OWNER/REPO/actions/workflows/security-scan.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/security-scan.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 **A small, auditable reference for build-once, digest-pinned, approval-gated
 delivery to a staging host on AWS.**
 
 Gatehouse is a two-service demo application wrapped in a production-shaped
-delivery platform: GitHub Actions for CI/CD, Amazon ECR for immutable artifacts,
-SSM Parameter Store for release state, SSM Send Command for a fixed host
-channel, CloudFormation for infrastructure, and Docker Compose on a single EC2
-instance for the runtime. The demo app is deliberately replaceable; the
+delivery platform: GitHub Actions for continuous integration and delivery (CI/CD),
+Amazon Elastic Container Registry (ECR) for immutable artifacts, AWS Systems
+Manager (SSM) Parameter Store for release state, SSM Send Command for a fixed
+host channel, CloudFormation for infrastructure, and Docker Compose on a single
+EC2 instance for the runtime. The demo app is deliberately replaceable; the
 pipeline, boundaries, and documentation are the point.
+
+> The badge and clone URLs contain `OWNER/REPO` on purpose. Replace them when
+> you fork; the rest of the repository is ready to use.
 
 ```mermaid
 flowchart LR
@@ -156,7 +164,8 @@ hard cap. Verify current prices with the AWS calculator before adopting.
 Start with `docs/learning-path.md` (guided tour), `docs/getting-started.md`
 (fork to first deploy), and `docs/architecture.md` (the system). Reviewers
 should read `docs/review/threat-model.md`, `docs/review/tradeoffs.md`, and
-`docs/review/open-questions.md`.
+`docs/review/open-questions.md`. The negative-test procedures and structural
+checks are in `docs/verification.md`; the full index is `docs/README.md`.
 
 ## License
 

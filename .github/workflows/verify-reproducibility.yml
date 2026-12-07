@@ -96,18 +96,19 @@ jobs:
           status=0
           for a in "${a_files[@]}"; do
             name="$(basename "$a")"
-            b="$(find cold-b -type f -name "$name" -print -quit)"
+            counterpart="${name/cold-a/cold-b}"
+            b="$(find cold-b -type f -name "$counterpart" -print -quit)"
             if [ -z "$b" ]; then
               echo "::error::missing counterpart for ${name}"
               status=1
               continue
             fi
             if ! diff -u "$a" "$b" >"${name}.diff"; then
-              echo "::error::file hashes differ for ${name}"
+              echo "::error::file hashes differ for ${name} and ${counterpart}"
               cat "${name}.diff"
               status=1
             else
-              echo "identical: ${name}"
+              echo "identical: ${counterpart}"
             fi
           done
           {

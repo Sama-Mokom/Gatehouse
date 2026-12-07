@@ -11,7 +11,7 @@ BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 export APP_BUILD_SHA ?= $(GIT_SHA)
 export APP_BUILD_TIME ?= $(BUILD_TIME)
 
-.PHONY: help up down reset logs ps test lint lint-shell compose-check config verify clean
+.PHONY: help up down reset logs ps test lint lint-shell compose-check config verify secret-scan clean
 
 help: ## Show the commands a beginner needs
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -59,6 +59,14 @@ compose-check: ## Validate both compose files without a Docker daemon
 
 verify: ## Run the full local verification script
 	./scripts/verify-local.sh
+
+secret-scan: ## Run gitleaks over files and history when it is installed
+	@if command -v gitleaks >/dev/null 2>&1; then \
+		gitleaks detect --source . --config .gitleaks.toml --redact \
+			--no-banner --exit-code 1 --log-opts="--all"; \
+	else \
+		echo "gitleaks is not installed; CI runs it with a pinned checksum"; \
+	fi
 
 clean: ## Remove build output and local tool caches
 	rm -rf apps/api/dist apps/web/dist apps/api/coverage apps/web/coverage .test-tmp
