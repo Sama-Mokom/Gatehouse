@@ -1,0 +1,132 @@
+name: Verify reproducibility
+
+# Two independent cold builds of the same commit, then a byte-for-byte compare
+# of the hashed application files. No AWS, no registry push, no secrets.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reproducibility-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  cold-build-a:
+    name: cold build A
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: api
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: false
+      file_hash_label: cold-a
+
+  cold-build-b:
+    name: cold build B
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: api
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: false
+      file_hash_label: cold-b
+
+  cold-build-web-a:
+    name: cold web build A
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: web
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: false
+      file_hash_label: cold-a
+
+  cold-build-web-b:
+    name: cold web build B
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: web
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: false
+      file_hash_label: cold-b
+
+  compare:
+    name: compare file hashes
+    needs: [cold-build-a, cold-build-b, cold-build-web-a, cold-build-web-b]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Download build A hashes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: file-hashes-cold-a-*
+          path: cold-a
+
+      - name: Download build B hashes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: file-hashes-cold-b-*
+          path: cold-b
+
+      - name: Compare the hashes
+        run: |
+          set -Eeuo pipefail
+          mapfile -t a_files < <(find cold-a -type f -name '*.txt' | sort)
+          mapfile -t b_files < <(find cold-b -type f -name '*.txt' | sort)
+          if [ "${#a_files[@]}" -ne "${#b_files[@]}" ]; then
+            echo "::error::the two builds produced a different number of hash files"
+            printf 'A: %s\n' "${a_files[*]}"
+            printf 'B: %s\n' "${b_files[*]}"
+            exit 1
+          fi
+          status=0
+          for a in "${a_files[@]}"; do
+            name="$(basename "$a")"
+            b="$(find cold-b -type f -name "$name" -print -quit)"
+            if [ -z "$b" ]; then
+              echo "::error::missing counterpart for ${name}"
+              status=1
+              continue
+            fi
+            if ! diff -u "$a" "$b" >"${name}.diff"; then
+              echo "::error::file hashes differ for ${name}"
+              cat "${name}.diff"
+              status=1
+            else
+              echo "identical: ${name}"
+            fi
+          done
+          {
+            echo "## Reproducibility"
+            echo
+            echo "- commit: \`${{ github.sha }}\`"
+            echo "- hash files compared: \`${#a_files[@]}\`"
+            echo "- result: \`$([ "$status" -eq 0 ] && echo identical || echo different)\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reproducibility-${{ github.sha }}
+          path: |
+            cold-a
+            cold-b
+            *.diff
+          retention-days: 30
+          if-no-files-found: warn

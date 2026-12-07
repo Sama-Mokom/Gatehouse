@@ -45,5 +45,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   candidate environment file, an idempotent no-op path, one-shot migrations,
   service recreation and health checks, smoke tests, build-identity proof, the
   release record, and failure semantics with pre-migration rollback only.
+- Scheduled security scanning over deployed digests, upstream base tags, and
+  lockfiles, with drift classification, normalized findings, per-subject issue
+  lifecycle, dry-run mode, and unit tests that need no Docker, AWS, Trivy, or
+  network.
+- A reproducibility workflow that runs two independent cold builds and diffs
+  the hashed application files.
 
 [Unreleased]: https://github.com/OWNER/REPO/compare/v1.0.0...HEAD

@@ -1,0 +1,389 @@
+name: Security scan
+
+# Informational, scheduled scanning. Findings never fail the run: a red run
+# means the scan could not run. Issue reconciliation is the output.
+#
+# Three surfaces:
+#   1. The published image digests the deployment record says are running.
+#   2. Upstream base tags derived from Dockerfile FROM lines.
+#   3. Dependency lockfiles.
+
+on:
+  schedule:
+    # Off-peak, not on the hour (03:17 UTC daily).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      report_issues:
+        description: "Create or update GitHub issues from the findings"
+        required: false
+        default: true
+        type: boolean
+      include_unfixed:
+        description: "Include findings that have no fixed version yet"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-scan
+  cancel-in-progress: false
+
+jobs:
+  config:
+    name: config
+    permissions:
+      contents: read
+    uses: ./.github/workflows/config.yml
+
+  plan:
+    name: plan
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      report_issues: ${{ steps.matrix.outputs.report_issues }}
+      include_unfixed: ${{ steps.matrix.outputs.include_unfixed }}
+    env:
+      REPORT_ISSUES: ${{ github.event_name == 'schedule' || inputs.report_issues }}
+      INCLUDE_UNFIXED: ${{ inputs.include_unfixed == true }}
+      IMAGES: ${{ needs.config.outputs.images }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Derive the base-image matrix
+        id: matrix
+        run: |
+          set -Eeuo pipefail
+          mapfile -t dockerfiles < <(jq -r '.[].dockerfile' <<<"$IMAGES")
+          args=()
+          for dockerfile in "${dockerfiles[@]}"; do
+            args+=(--dockerfile "$dockerfile")
+          done
+          matrix="$(python3 .github/scripts/security_scan/scan.py matrix "${args[@]}" \
+            | jq -c '.include |= (group_by(.image) | map(sort_by(if .role == "runtime" then 0 else 1 end)[0]))')"
+          {
+            echo "matrix<<__MATRIX__"
+            printf '%s\n' "$matrix"
+            echo "__MATRIX__"
+            echo "report_issues=${REPORT_ISSUES}"
+            echo "include_unfixed=${INCLUDE_UNFIXED}"
+          } >>"$GITHUB_OUTPUT"
+          echo "Base images to inspect:"
+          jq -r '.include[] | "- \(.image) (\(.role), drift scan)"' <<<"$matrix"
+
+      - name: Summarise the plan
+        run: |
+          {
+            echo "## Security scan plan"
+            echo
+            echo "- report issues: \`${{ env.REPORT_ISSUES }}\`"
+            echo "- include unfixed: \`${{ env.INCLUDE_UNFIXED }}\`"
+            echo
+            jq -r '.include[] | "- \(.image) — role: \(.role), pinned: \(.pinned)"' \
+              <<< '${{ steps.matrix.outputs.matrix }}'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  base-images:
+    name: base image (${{ matrix.tag }})
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+      INCLUDE_UNFIXED: ${{ needs.plan.outputs.include_unfixed }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE: ${{ matrix.image }}
+      ROLE: ${{ matrix.role }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Resolve the upstream digest and classify drift
+        id: drift
+        run: |
+          set -Eeuo pipefail
+          raw="$(mktemp)"
+          if ! docker buildx imagetools inspect "$IMAGE" --raw >"$raw"; then
+            echo "::error::could not resolve the upstream manifest for ${IMAGE}"
+            exit 1
+          fi
+          resolved="sha256:$(sha256sum "$raw" | cut -d' ' -f1)"
+          rm -f -- "$raw"
+          status="$(python3 .github/scripts/security_scan/scan.py drift \
+            --image-ref "$IMAGE" --resolved-digest "$resolved" | jq -r .status)"
+          echo "RESOLVED_DIGEST=${resolved}" >>"$GITHUB_ENV"
+          echo "DRIFT_STATUS=${status}" >>"$GITHUB_ENV"
+          {
+            echo "### Base image drift: ${IMAGE}"
+            echo
+            echo "- drift: \`${status}\`"
+            echo "- resolved: \`${resolved}\`"
+            echo "- Dockerfile role: \`${ROLE}\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Scan the base tag
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ matrix.image }}
+          format: json
+          output: trivy.json
+          exit-code: "0"
+          ignore-unfixed: ${{ inputs.include_unfixed != true }}
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Reconcile findings (summary only for build stages)
+        env:
+          SUBJECT: ${{ matrix.tag }}
+        run: |
+          set -Eeuo pipefail
+          subject="${SUBJECT:-$IMAGE}"
+          context="$(jq -cn \
+            --arg drift "$DRIFT_STATUS" \
+            --arg resolved "$RESOLVED_DIGEST" \
+            --arg role "$ROLE" \
+            --arg include_unfixed "$INCLUDE_UNFIXED" \
+            '{drift: $drift, resolved_digest: $resolved, role: $role, include_unfixed: $include_unfixed}')"
+          args=(--subject "$subject" --subject-type container --trivy-json trivy.json --context-json "$context")
+          if [ "$ROLE" != "runtime" ] || [ "$REPORT_ISSUES" != "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/security_scan/scan.py report "${args[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the scan report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-base-${{ strategy.job-index }}
+          path: trivy.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  resolve-release:
+    name: resolve deployed release
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      matrix: ${{ steps.resolve.outputs.matrix }}
+      has_deployment: ${{ steps.resolve.outputs.has_deployment }}
+    env:
+      PARAMETER_PREFIX: ${{ needs.config.outputs.parameter_prefix }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Configure the read-only scan role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_SCAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gatehouse-scan-resolve-${{ github.run_id }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Read the deployed release and its manifest
+        id: resolve
+        run: |
+          set -Eeuo pipefail
+          sha="$(aws ssm get-parameter \
+            --name "${PARAMETER_PREFIX}/staging/last-deployed-sha" \
+            --query 'Parameter.Value' --output text 2>/dev/null || true)"
+          if [ -z "$sha" ] || [ "$sha" = "None" ]; then
+            echo "No deployment has been recorded yet; published images will be skipped."
+            {
+              echo "has_deployment=false"
+              echo "matrix<<__MATRIX__"
+              echo '{"include":[]}'
+              echo "__MATRIX__"
+            } >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the last-deployed parameter is not a 40-hex SHA"
+            exit 1
+          fi
+          manifest="$(aws ssm get-parameter \
+            --name "${PARAMETER_PREFIX}/releases/${sha}" \
+            --query 'Parameter.Value' --output text 2>/dev/null || true)"
+          if [ -z "$manifest" ] || [ "$manifest" = "None" ]; then
+            echo "::error::the deployed SHA ${sha} has no release manifest"
+            exit 1
+          fi
+          printf '%s' "$manifest" >manifest.json
+          matrix="$(python3 .github/scripts/security_scan/scan.py resolve \
+            --release "$sha" --manifest manifest.json)"
+          {
+            echo "has_deployment=true"
+            echo "matrix<<__MATRIX__"
+            printf '%s\n' "$matrix"
+            echo "__MATRIX__"
+          } >>"$GITHUB_OUTPUT"
+          {
+            echo "### Deployed images"
+            echo
+            echo "- release: \`${sha}\`"
+            jq -r '.include[] | "- \(.name): `\(.digest)`"' <<<"$matrix"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  published-images:
+    name: published image (${{ matrix.name }})
+    needs: [resolve-release, plan]
+    if: needs.resolve-release.outputs.has_deployment == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.resolve-release.outputs.matrix) }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      REGISTRY: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+      REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+      INCLUDE_UNFIXED: ${{ needs.plan.outputs.include_unfixed }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Configure the read-only scan role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_SCAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gatehouse-scan-image-${{ github.run_id }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+        with:
+          mask-aws-account-id: true
+
+      - name: Pull the exact deployed digest
+        run: docker pull "${REGISTRY}/${{ matrix.repository }}@${{ matrix.digest }}"
+
+      - name: Scan the deployed digest
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ matrix.repository }}@${{ matrix.digest }}
+          format: json
+          output: trivy.json
+          exit-code: "0"
+          ignore-unfixed: ${{ inputs.include_unfixed != true }}
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+      - name: Reconcile findings for the deployed digest
+        run: |
+          set -Eeuo pipefail
+          context="$(jq -cn \
+            --arg release "${{ matrix.release }}" \
+            --arg digest "${{ matrix.digest }}" \
+            --arg include_unfixed "$INCLUDE_UNFIXED" \
+            '{release: $release, digest: $digest, include_unfixed: $include_unfixed}')"
+          args=(--subject "${{ matrix.digest }}" --subject-type container --trivy-json trivy.json --context-json "$context")
+          if [ "$REPORT_ISSUES" != "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/security_scan/scan.py report "${args[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the scan report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-published-${{ strategy.job-index }}
+          path: trivy.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  lockfiles:
+    name: lockfile (${{ matrix.path }})
+    needs: [config, plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.config.outputs.lockfiles) }}
+    env:
+      REPORT_ISSUES: ${{ needs.plan.outputs.report_issues }}
+      INCLUDE_UNFIXED: ${{ needs.plan.outputs.include_unfixed }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      LOCKFILE: ${{ matrix.path }}
+      ECOSYSTEM: ${{ matrix.ecosystem }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Resolve the scan directory
+        run: |
+          set -Eeuo pipefail
+          directory="$(dirname "$LOCKFILE")"
+          echo "SCAN_DIR=${directory}" >>"$GITHUB_ENV"
+          echo "Scanning ${LOCKFILE} through ${directory}" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Scan the lockfile's directory
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: ${{ env.SCAN_DIR }}
+          format: json
+          output: trivy.json
+          exit-code: "0"
+          ignore-unfixed: ${{ inputs.include_unfixed != true }}
+          vuln-type: library
+          severity: CRITICAL,HIGH
+          skip-dirs: node_modules,dist,coverage,.git
+
+      - name: Reconcile dependency findings
+        run: |
+          set -Eeuo pipefail
+          context="$(jq -cn --arg path "$LOCKFILE" --arg ecosystem "$ECOSYSTEM" \
+            '{path: $path, ecosystem: $ecosystem}')"
+          args=(--subject "$LOCKFILE" --subject-type lockfile --trivy-json trivy.json --context-json "$context")
+          if [ "$REPORT_ISSUES" != "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/security_scan/scan.py report "${args[@]}" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the scan report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-lockfile-${{ strategy.job-index }}
+          path: trivy.json
+          retention-days: 30
+          if-no-files-found: warn

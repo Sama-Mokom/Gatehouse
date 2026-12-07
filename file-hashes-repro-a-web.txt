@@ -1,0 +1,8 @@
+# service=web
+252c171d818802e3504ad9cb151b9449ae7ca0439b442bf018a8f572c8e96ee1  /etc/nginx/nginx.conf
+647637eb3f98a102188d46f8338c76a717bfcf3d2b0308760faf1e22cc4c3ea2  /entrypoint.sh
+7b315a2747d9f7df1c85561e61b6e7fa11a503c8b4d87469cbf33901606ff8b5  /usr/share/nginx/html/assets/index-D5z_WIXB.css
+86dc24b00705c0d2778adbf453eaaf04ee4c39c36a7f44639a2c45b63b86494f  /usr/share/nginx/html/index.html
+876766b4e80133fd490603e073d3567425b88794828a9292104244c9e40875ed  /usr/share/nginx/html/50x.html
+96495e768a2e07fd97529436e360779685bba9a5fa764698c9c64a063f0b4058  /docker-entrypoint.d/40-generate-config.sh
+e193353b9b83cc8125c5bef4ed2abac3c44157cce0221e5639977c6e2b3e5232  /usr/share/nginx/html/assets/index-DSLIHBIA.js

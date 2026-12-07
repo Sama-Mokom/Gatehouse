@@ -38,6 +38,7 @@ printf '\n==> Validating platform.config.yaml\n'
 
 printf '\n==> Running Python helper tests\n'
 "$PYTHON" -m unittest discover -s .github/scripts/tests -p "test_*.py"
+"$PYTHON" -m unittest discover -s .github/scripts/security_scan/tests -p "test_*.py"
 
 printf '\n==> Running API tests\n'
 npm --prefix apps/api test

@@ -32,10 +32,11 @@ logs: ## Follow logs from every local service
 ps: ## Show local service status
 	$(COMPOSE_LOCAL) ps
 
-test: ## Run API and web tests plus validator tests
+test: ## Run API and web tests plus Python helper tests
 	cd apps/api && npm test
 	cd apps/web && npm test
 	$(PYTHON) -m unittest discover -s .github/scripts/tests -p "test_*.py"
+	$(PYTHON) -m unittest discover -s .github/scripts/security_scan/tests -p "test_*.py"
 
 lint: ## Lint and type-check API, web, and Python helpers
 	cd apps/api && npm run lint && npm run typecheck

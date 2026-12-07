@@ -191,7 +191,7 @@ runs:
         no-cache: ${{ inputs.file_hash_label != '' }}
         build-args: |
           APP_BUILD_SHA=${{ inputs.image_tag }}
-          APP_BUILD_TIME=${{ steps.meta.outputs.created }}
+          APP_BUILD_TIME=${{ steps.meta.outputs.commit_time }}
           APP_SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
         labels: |
           org.opencontainers.image.revision=${{ inputs.image_tag }}

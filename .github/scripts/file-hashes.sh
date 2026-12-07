@@ -45,7 +45,6 @@ done | sort | xargs sha256sum | sort"
 
 {
     printf '# service=%s\n' "$SERVICE"
-    printf '# label=%s\n' "$LABEL"
     docker run --rm --entrypoint sh "$IMAGE_REF" -c "$script"
 } >"$output_file"
 
