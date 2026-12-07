@@ -151,12 +151,12 @@ sequenceDiagram
     Op->>D: dispatch commit_sha + approval
     D->>D: verify ref, SHA format, existence, ancestry
     D->>S: read /releases/SHA
-    D->>E: describe-images; compare every digest
+    D->>E: describe images and compare every digest
     D->>S: read latest and last-deployed
     D->>D: apply selection rules
     D->>S: send-command (document version pinned)
     S->>H: exec fixed script with validated parameters
-    H->>E: pull digests; verify OCI revision labels
+    H->>E: pull digests and verify OCI revision labels
     H->>H: stop app, run migrations once, recreate
     H->>A: GET /healthz, /api/version
     H->>H: GET web /, /config.js, meta build SHA
