@@ -4,7 +4,8 @@ import { createDatabase } from './db.js';
 import { isDirectRun } from './entry.js';
 import { readRuntimeConfig } from './env.js';
 import { DrizzleJobQueue, type JobQueue } from './jobs.js';
-import { DrizzleNotesStore, type Note, type NotesStore } from './notes.js';
+import { DrizzleNotesStore, type NotesStore } from './notes.js';
+import { registerNoteRoutes } from './routes/notes.js';
 import type { BuildIdentity } from './version.js';
 
 export interface ServerDependencies {
@@ -14,34 +15,6 @@ export interface ServerDependencies {
   readonly identity: BuildIdentity;
   /** Disabled in tests; enabled by default for production logs. */
   readonly logger?: boolean;
-}
-
-interface CreateNoteBody {
-  title: string;
-  body: string;
-}
-
-const createNoteSchema = {
-  body: {
-    type: 'object',
-    additionalProperties: false,
-    required: ['title', 'body'],
-    properties: {
-      title: { type: 'string', minLength: 1, maxLength: 200 },
-      body: { type: 'string', minLength: 1, maxLength: 10_000 },
-    },
-  },
-} as const;
-
-function serializeNote(note: Note) {
-  return {
-    id: note.id,
-    title: note.title,
-    body: note.body,
-    word_count: note.wordCount,
-    created_at: note.createdAt.toISOString(),
-    archived_at: note.archivedAt?.toISOString() ?? null,
-  };
 }
 
 /**
@@ -81,26 +54,7 @@ export function buildServer(deps: ServerDependencies): FastifyInstance {
     };
   });
 
-  app.get('/api/notes', async (_request, reply) => {
-    reply.header('cache-control', 'no-store');
-    const notes = await deps.notes.list(50);
-    return { notes: notes.map(serializeNote) };
-  });
-
-  app.post<{ Body: CreateNoteBody }>(
-    '/api/notes',
-    { schema: createNoteSchema },
-    async (request, reply) => {
-      const title = request.body.title.trim();
-      if (title.length === 0) {
-        return reply.code(400).send({ error: 'title must not be blank' });
-      }
-      const note = await deps.notes.create({ title, body: request.body.body });
-      await deps.jobs.enqueue('notes.render', { noteId: note.id });
-      reply.header('cache-control', 'no-store');
-      return reply.code(201).send({ note: serializeNote(note) });
-    },
-  );
+  registerNoteRoutes(app, { notes: deps.notes, jobs: deps.jobs });
 
   return app;
 }
