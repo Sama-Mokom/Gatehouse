@@ -11,6 +11,13 @@ paths = [
   '''docs/.*''',
   '''deploy/env/.*\.example''',
   '''DEVOPS_PLATFORM_REBUILD_PROMPT\.md''',
+  '''node_modules/.*''',
+  '''dist/.*''',
+  '''coverage/.*''',
+  '''\.tools/.*''',
+  '''\.npm-cache/.*''',
+  '''\.python-deps/.*''',
+  '''\.test-tmp/.*''',
 ]
 regexes = [
   # The validator test deliberately feeds a well-known fake access key ID.

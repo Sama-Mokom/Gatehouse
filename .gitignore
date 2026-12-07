@@ -29,6 +29,7 @@ Thumbs.db
 
 # Local runtime artifacts
 deploy/release.json
+file-hashes-*.txt
 deploy/*.tmp
 *.log
 
