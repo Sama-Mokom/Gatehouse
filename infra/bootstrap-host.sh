@@ -205,6 +205,30 @@ install -m 0750 -o root -g root "$rendered" "$deploy_script"
 log "installing the staging compose file"
 install -m 0644 -o root -g root deploy/compose.staging.yaml "${host_root}/compose.staging.yaml"
 
+if [ -f ops/recovery/capture.sh ]; then
+    log "installing optional recovery scripts and systemd units"
+    install -d -m 0755 -o root -g root /var/lib/"${project}"/files
+    render_recovery() {
+        sed -e "s|<PROJECT_SLUG>|${project}|g" "$1"
+    }
+    rendered_recovery="${TMP_DIR}/${project}-recovery"
+    render_recovery ops/recovery/common.sh >"$rendered_recovery"
+    install -m 0640 -o root -g root "$rendered_recovery" \
+        "/usr/local/sbin/${project}-recovery-common.sh"
+    for recovery_script in capture offsite monitor restore-test; do
+        render_recovery "ops/recovery/${recovery_script}.sh" >"$rendered_recovery"
+        install -m 0750 -o root -g root "$rendered_recovery" \
+            "/usr/local/sbin/${project}-backup-${recovery_script}"
+    done
+    for unit in backup-capture.service backup-capture.timer backup-monitor.service backup-monitor.timer; do
+        render_recovery "ops/recovery/${unit}" >"$rendered_recovery"
+        install -m 0644 -o root -g root "$rendered_recovery" \
+            "/etc/systemd/system/${project}-${unit}"
+    done
+    systemctl daemon-reload
+    log "recovery units are installed but not enabled; create /etc/${project}/backup.env first"
+fi
+
 log "verifying the instance identity"
 if ! aws sts get-caller-identity >/dev/null 2>&1; then
     die "aws sts get-caller-identity failed; attach the runtime instance profile to this instance"
@@ -237,6 +261,12 @@ Bootstrap complete. Remaining manual steps:
        aws ssm start-session --target <instance-id> \\
          --document-name AWS-StartPortForwardingSession \\
          --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}'
+
+  6. Optional recovery module:
+       sudo install -m 0600 -o root -g root /dev/null /etc/${project}/backup.env
+       sudo editor /etc/${project}/backup.env   # use the BackupEnvFile stack output
+       sudo systemctl enable --now ${project}-backup-capture.timer
+       sudo systemctl enable --now ${project}-backup-monitor.timer
 
 This script did not create a credential, run docker login, or write an
 environment file.

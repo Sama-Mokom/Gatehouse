@@ -1,0 +1,16 @@
+[Unit]
+Description=Gatehouse backup capture (<PROJECT_SLUG>)
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+EnvironmentFile=/etc/<PROJECT_SLUG>/backup.env
+ExecStart=/usr/local/sbin/<PROJECT_SLUG>-backup-capture
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/backups/<PROJECT_SLUG> /var/lib/<PROJECT_SLUG>-backup /var/lib/<PROJECT_SLUG>

@@ -1,0 +1,16 @@
+[Unit]
+Description=Gatehouse off-site backup freshness monitor (<PROJECT_SLUG>)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+EnvironmentFile=/etc/<PROJECT_SLUG>/backup.env
+ExecStart=/usr/local/sbin/<PROJECT_SLUG>-backup-monitor
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ReadWritePaths=/var/lib/<PROJECT_SLUG>-backup

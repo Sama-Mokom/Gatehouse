@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Gatehouse backup capture every 12 hours
+
+[Timer]
+OnCalendar=*-*-* 00,12:00:00
+Persistent=true
+RandomizedDelaySec=300
+Unit=<PROJECT_SLUG>-backup-capture.service
+
+[Install]
+WantedBy=timers.target

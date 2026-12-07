@@ -51,5 +51,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   network.
 - A reproducibility workflow that runs two independent cold builds and diffs
   the hashed application files.
+- Optional recovery stack: customer-managed rotating KMS key, private versioned
+  SSE-KMS S3 bucket with a key-enforcing bucket policy, SNS alerts, the narrow
+  runtime capture policy, and freshness/capture-failure alarms.
+- Recovery scripts for capture, off-site upload and verification, freshness
+  monitoring, and an isolated restore test, plus hardened systemd services and
+  timers installed by bootstrap.
 
 [Unreleased]: https://github.com/OWNER/REPO/compare/v1.0.0...HEAD

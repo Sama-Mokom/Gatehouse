@@ -1,0 +1,282 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Optional recovery stack: a customer-managed KMS key, a private versioned S3
+  bucket for off-site backups, an SNS alert topic, the narrow runtime-role
+  policy for capture and verification, and two CloudWatch alarms. Generic
+  artifact names only; no application data or secret is created here.
+
+Parameters:
+  ProjectSlug:
+    Type: String
+    Default: gatehouse
+    AllowedPattern: "^[a-z][a-z0-9]*$"
+  DisplayName:
+    Type: String
+    Default: Gatehouse
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9-]*$"
+  RuntimeRoleName:
+    Type: String
+    AllowedPattern: "^[A-Za-z0-9+=,.@_-]{1,64}$"
+    Description: RuntimeRoleName output from infra/runtime-role.yaml.
+  BackupPrefix:
+    Type: String
+    Default: gatehouse/
+    AllowedPattern: "^[A-Za-z0-9._/-]+/$"
+    Description: Object-key prefix inside the bucket. Must end with a slash.
+  RetentionDays:
+    Type: Number
+    Default: 90
+    MinValue: 14
+    MaxValue: 365
+    Description: Days to retain current backup objects off-host.
+  NotificationEmail:
+    Type: String
+    Default: ""
+    Description: Optional email subscription for alarm notifications.
+  MetricNamespace:
+    Type: String
+    Default: Gatehouse/Backup
+    AllowedPattern: "^[A-Za-z0-9/._-]+$"
+
+Conditions:
+  HasNotificationEmail: !Not [!Equals [!Ref NotificationEmail, ""]]
+
+Resources:
+  BackupKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub "${DisplayName} backup encryption key"
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableAccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowSnsToUseTheKey
+            Effect: Allow
+            Principal:
+              Service: sns.amazonaws.com
+            Action:
+              - kms:Decrypt
+              - kms:GenerateDataKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "kms:ViaService": !Sub "sns.${AWS::Region}.amazonaws.com"
+
+  BackupKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/${ProjectSlug}-backup"
+      TargetKeyId: !Ref BackupKey
+
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${ProjectSlug}-recovery-${AWS::AccountId}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt BackupKey.Arn
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          - Id: ExpireCurrentBackups
+            Status: Enabled
+            ExpirationInDays: !Ref RetentionDays
+          - Id: ExpireOldVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub "${BackupBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+          - Sid: RequireTheExpectedKmsKeyOnUpload
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:PutObject"
+            Resource: !Sub "${BackupBucket.Arn}/${BackupPrefix}*"
+            Condition:
+              StringNotEquals:
+                "s3:x-amz-server-side-encryption": "aws:kms"
+                "s3:x-amz-server-side-encryption-aws-kms-key-id": !GetAtt BackupKey.Arn
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      DisplayName: !Sub "${DisplayName} recovery alerts"
+      KmsMasterKeyId: !Ref BackupKey
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectSlug
+
+  AlertSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasNotificationEmail
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: email
+      Endpoint: !Ref NotificationEmail
+
+  RuntimeRecoveryPolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${DisplayName}RecoveryCapture"
+      Roles:
+        - !Ref RuntimeRoleName
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: ListTheRecoveryBucket
+            Effect: Allow
+            Action:
+              - s3:ListBucket
+            Resource:
+              - !GetAtt BackupBucket.Arn
+          - Sid: ReadWriteTheRecoveryPrefixOnly
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+            Resource:
+              - !Sub "${BackupBucket.Arn}/${BackupPrefix}*"
+          - Sid: UseTheExactRecoveryKey
+            Effect: Allow
+            Action:
+              - kms:Decrypt
+              - kms:Encrypt
+              - kms:GenerateDataKey
+            Resource:
+              - !GetAtt BackupKey.Arn
+          - Sid: PublishToTheExactTopic
+            Effect: Allow
+            Action:
+              - sns:Publish
+            Resource:
+              - !Ref AlertTopic
+          - Sid: PublishTheBackupMetricOnly
+            Effect: Allow
+            Action:
+              - cloudwatch:PutMetricData
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "cloudwatch:namespace": !Ref MetricNamespace
+
+  OffsiteFreshnessAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectSlug}-offsite-backup-stale"
+      AlarmDescription: >
+        No successful off-site backup heartbeat within the last hour. The
+        monitor publishes OffsiteBackupFresh every 15 minutes; missing data is
+        treated as breaching because the host may be dead.
+      Namespace: !Ref MetricNamespace
+      MetricName: OffsiteBackupFresh
+      Dimensions:
+        - Name: Project
+          Value: !Ref ProjectSlug
+      Statistic: Minimum
+      Period: 900
+      EvaluationPeriods: 4
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  CaptureFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectSlug}-backup-capture-failed"
+      AlarmDescription: A capture, off-site verification, or restore check reported failure.
+      Namespace: !Ref MetricNamespace
+      MetricName: BackupCaptureFailed
+      Dimensions:
+        - Name: Project
+          Value: !Ref ProjectSlug
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+Outputs:
+  BackupBucketName:
+    Description: S3 bucket for off-site backup sets.
+    Value: !Ref BackupBucket
+  BackupBucketArn:
+    Description: Bucket ARN.
+    Value: !GetAtt BackupBucket.Arn
+  BackupKmsKeyArn:
+    Description: Customer-managed KMS key used for SSE-KMS.
+    Value: !GetAtt BackupKey.Arn
+  BackupKmsKeyId:
+    Description: KMS key ID.
+    Value: !Ref BackupKey
+  BackupSnsTopicArn:
+    Description: SNS topic for backup alarms.
+    Value: !Ref AlertTopic
+  BackupPrefix:
+    Description: Object-key prefix inside the bucket.
+    Value: !Ref BackupPrefix
+  BackupMetricNamespace:
+    Description: CloudWatch namespace used by the monitor.
+    Value: !Ref MetricNamespace
+  BackupRegion:
+    Description: Region of the bucket, key, and topic.
+    Value: !Ref "AWS::Region"
+  BackupEnvFile:
+    Description: Values for /etc/<slug>/backup.env (mode 0600, root-owned).
+    Value: !Sub |
+      BACKUP_BUCKET=${BackupBucket}
+      BACKUP_KMS_KEY_ARN=${BackupKey.Arn}
+      BACKUP_SNS_TOPIC_ARN=${AlertTopic}
+      BACKUP_PREFIX=${BackupPrefix}
+      BACKUP_METRIC_NAMESPACE=${MetricNamespace}
+      BACKUP_REGION=${AWS::Region}
