@@ -1,0 +1,3 @@
+# Local verification and CI helper dependencies.
+# Pinned so the validator behaves identically on a laptop and in Actions.
+PyYAML==6.0.3

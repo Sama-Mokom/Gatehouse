@@ -1,0 +1,74 @@
+# platform.config.yaml
+#
+# The reusability contract. A fork changes this file, the app directories, and
+# the account-specific GitHub variables. Nothing else in the pipeline should
+# need editing.
+#
+# Never put secrets, account IDs, ARNs, domains, or instance IDs in this file.
+# Account-specific values live in GitHub repository/environment variables
+# (docs/reuse-checklist.md and docs/deployment.md list them).
+#
+# Validate a change with:
+#   python .github/scripts/platform_config.py validate
+#
+# Adding a third image means adding a config entry here, a caller job in
+# .github/workflows/ci.yml, a compose service, and the SSM document parameter.
+# See docs/reuse-checklist.md.
+
+project:
+  slug: gatehouse                 # resource names, SSM paths, host paths
+  display_name: Gatehouse         # SSM document name prefix
+  release_branch: main            # the only branch that publishes
+  environment: staging            # exact lowercase; the OIDC subject depends on it
+
+aws:
+  # Replace with your region (scripts/init.sh does this for you).
+  region: eu-west-1
+  parameter_prefix: /gatehouse    # SSM parameter namespace
+  ssm_document: Gatehouse-DeployStaging
+  ssm_document_version: 1         # pinned; bump in the same reviewed change as re-registration
+
+images:
+  api:
+    context: apps/api
+    dockerfile: apps/api/Dockerfile
+    repository: gatehouse/api
+    ssm_parameter: ApiImage       # parameter name in infra/ssm/deploy.template.json
+    smoke:
+      port: 8000
+      path: /healthz
+      expect: 200
+    version:
+      path: /api/version
+      sha_field: build_sha
+      time_field: build_time
+  web:
+    context: apps/web
+    dockerfile: apps/web/Dockerfile
+    repository: gatehouse/web
+    ssm_parameter: WebImage
+    smoke:
+      port: 80
+      path: /
+      expect: 200
+    runtime_config:
+      path: /config.js
+      meta_name: app-build
+      sha_field: buildSha
+
+compose:
+  local_file: deploy/compose.local.yaml
+  staging_file: deploy/compose.staging.yaml
+  staging_env_example: deploy/env/.env.staging.example
+
+health:
+  db_service: db
+  api_service: api
+  worker_service: worker
+  web_service: web
+
+lockfiles:
+  - path: apps/api/package-lock.json
+    ecosystem: npm
+  - path: apps/web/package-lock.json
+    ecosystem: npm

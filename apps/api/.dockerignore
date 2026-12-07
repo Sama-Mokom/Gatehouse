@@ -1,0 +1,14 @@
+# The build context is apps/api. Keep dependencies, tests, and local secrets out
+# of the image; only src, configuration, and the migration folder are copied.
+node_modules
+dist
+coverage
+tests
+*.test.ts
+.env
+.env.*
+!.env.example
+*.log
+.git
+.gitignore
+README.md

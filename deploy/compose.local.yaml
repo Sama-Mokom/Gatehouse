@@ -1,0 +1,131 @@
+# Local development stack.
+#
+# Everything a beginner needs: `make up` builds both images, runs migrations,
+# and starts the web UI at http://127.0.0.1:8080. Only the web port is
+# published; the API is reachable through the Nginx /api proxy.
+#
+# Build identity is passed from the Makefile (or your shell). Defaults are the
+# explicit "unknown" identity so a bare `docker compose up` still works.
+
+x-api-build: &api-build
+  context: ../apps/api
+  dockerfile: Dockerfile
+  args:
+    APP_BUILD_SHA: ${APP_BUILD_SHA:-0000000000000000000000000000000000000000}
+    APP_BUILD_TIME: ${APP_BUILD_TIME:-1970-01-01T00:00:00.000Z}
+
+x-web-build: &web-build
+  context: ../apps/web
+  dockerfile: Dockerfile
+  args:
+    APP_BUILD_SHA: ${APP_BUILD_SHA:-0000000000000000000000000000000000000000}
+    APP_BUILD_TIME: ${APP_BUILD_TIME:-1970-01-01T00:00:00.000Z}
+
+name: gatehouse-local
+
+services:
+  db:
+    image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: gatehouse
+      POSTGRES_PASSWORD: gatehouse-local-only
+      POSTGRES_DB: gatehouse
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gatehouse -d gatehouse"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    restart: unless-stopped
+
+  migrate:
+    build: *api-build
+    image: gatehouse/api:local
+    command: ["node", "dist/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://gatehouse:gatehouse-local-only@db:5432/gatehouse
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: *api-build
+    image: gatehouse/api:local
+    environment:
+      DATABASE_URL: postgres://gatehouse:gatehouse-local-only@db:5432/gatehouse
+      PORT: "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8000/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  worker:
+    build: *api-build
+    image: gatehouse/api:local
+    command: ["node", "dist/worker.js"]
+    environment:
+      DATABASE_URL: postgres://gatehouse:gatehouse-local-only@db:5432/gatehouse
+      WORKER_POLL_INTERVAL_MS: "1000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  scheduler:
+    build: *api-build
+    image: gatehouse/api:local
+    command: ["node", "dist/scheduler.js"]
+    environment:
+      DATABASE_URL: postgres://gatehouse:gatehouse-local-only@db:5432/gatehouse
+      SCHEDULER_INTERVAL_MS: "3600000"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  web:
+    build: *web-build
+    image: gatehouse/web:local
+    environment:
+      APP_API_URL: /api
+      APP_PUBLIC_FLAG: "true"
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+volumes:
+  db-data:

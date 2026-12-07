@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!--
+      The build identity is injected into these two placeholders at image build
+      time by vite.config.ts. Everything environment-specific (API URL, feature
+      flag) is generated at container start in /config.js.
+    -->
+    <meta name="app-build" content="__APP_BUILD_SHA__" />
+    <meta name="app-build-time" content="__APP_BUILD_TIME__" />
+    <title>Gatehouse</title>
+    <script src="/config.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-ssr/
+coverage/
+*.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+!**/env/.env.*.example
+*.pem
+*.key
+
+# Local tooling state
+.npm-cache/
+.python-deps/
+.test-tmp/
+acl-probe/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Local runtime artifacts
+deploy/release.json
+deploy/*.tmp
+*.log
+
+# Editor
+.idea/
+.vscode/
+
+# The build prompt this repository was generated from is not a project artifact.
+DEVOPS_PLATFORM_REBUILD_PROMPT.md
