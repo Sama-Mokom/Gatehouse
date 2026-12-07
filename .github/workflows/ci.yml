@@ -466,8 +466,8 @@ jobs:
       - name: Validate the release SHA and digests
         run: |
           set -Eeuo pipefail
-          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::release SHA must be exactly 40 lowercase hex characters"
+          if [[ ! "$SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::release SHA must be a 40- or 64-character lowercase hex commit SHA"
             exit 1
           fi
           git cat-file -e "${SHA}^{commit}"
@@ -514,7 +514,7 @@ jobs:
           set -Eeuo pipefail
           git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
           tip="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
-          if [[ ! "$tip" =~ ^[0-9a-f]{40}$ ]]; then
+          if [[ ! "$tip" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
             echo "::error::could not resolve the release-branch tip"
             exit 1
           fi

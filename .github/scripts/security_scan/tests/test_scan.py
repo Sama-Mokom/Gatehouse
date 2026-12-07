@@ -262,6 +262,16 @@ class ResolveTests(ScanTestCase):
         with self.assertRaises(scan.ScanError):
             scan.command_resolve(args)
 
+    def test_resolves_a_sha256_release(self) -> None:
+        sha256 = "a" * 64
+        manifest = self.manifest(sha=sha256)
+        path = self.write_json("manifest.json", manifest)
+        args = scan.build_parser().parse_args(
+            ["resolve", "--release", sha256, "--manifest", str(path)]
+        )
+        payload = json.loads(capture(self, lambda: scan.command_resolve(args)))
+        self.assertEqual(payload["include"][0]["release"], sha256)
+
     def test_rejects_malformed_digest(self) -> None:
         manifest = self.manifest()
         manifest["images"]["api"]["digest"] = "sha256:abc"

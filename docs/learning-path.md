@@ -48,7 +48,8 @@ docker compose -f deploy/compose.local.yaml exec api node -e \
   "fetch('http://127.0.0.1:8000/api/version').then(r=>r.json()).then(console.log)"
 ```
 
-**Expected observation:** all three values are the same 40-character SHA, and
+**Expected observation:** all three values are the same commit SHA (40
+characters in a SHA-1 repository, 64 in a SHA-256 repository), and
 `config.js` is served with `Cache-Control: no-store`. If the SHA is
 `0000…`, the image was built without the build arguments.
 

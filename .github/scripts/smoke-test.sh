@@ -4,7 +4,7 @@
 # Environment:
 #   SERVICE_JSON   path to the JSON emitted by `platform_config.py resolve`
 #   IMAGE_REF      image reference to run (local tag or registry digest)
-#   BUILD_SHA      expected 40-hex build SHA
+#   BUILD_SHA      expected 40- or 64-hex build SHA
 #   SMOKE_ENV_FILE optional JSON object of container environment variables
 #
 # Exits non-zero and dumps container logs on failure. Always removes the

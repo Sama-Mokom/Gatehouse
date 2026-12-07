@@ -14,6 +14,14 @@ describe('readBuildIdentity', () => {
     ).toEqual({ sha: SHA, time: '2026-01-01T00:00:00.000Z' });
   });
 
+  it('accepts a 64-character SHA-256 commit', () => {
+    const sha256 = 'a'.repeat(64);
+    expect(readBuildIdentity({ APP_BUILD_SHA: sha256 })).toEqual({
+      sha: sha256,
+      time: UNKNOWN_BUILD_TIME,
+    });
+  });
+
   it('falls back to the explicit unknown identity', () => {
     expect(readBuildIdentity({})).toEqual({
       sha: UNKNOWN_BUILD_SHA,

@@ -4,8 +4,8 @@
   "parameters": {
     "ReleaseSha": {
       "type": "String",
-      "description": "Release commit SHA. Exactly 40 lowercase hex characters.",
-      "allowedPattern": "^[0-9a-f]{40}$"
+      "description": "Release commit SHA. 40 (SHA-1) or 64 (SHA-256) lowercase hex characters.",
+      "allowedPattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
     },
     "<API_SSM_PARAMETER>": {
       "type": "String",

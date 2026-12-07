@@ -18,7 +18,9 @@ fail() {
     exit 1
 }
 
-[ "${#build_sha}" -eq 40 ] || fail 'APP_BUILD_SHA must be exactly 40 characters'
+if [ "${#build_sha}" -ne 40 ] && [ "${#build_sha}" -ne 64 ]; then
+    fail 'APP_BUILD_SHA must be a 40- or 64-character lowercase hexadecimal commit SHA'
+fi
 case "$build_sha" in
     *[!0123456789abcdef]*) fail 'APP_BUILD_SHA must be lowercase hexadecimal' ;;
 esac

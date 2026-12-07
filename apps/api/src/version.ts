@@ -4,7 +4,7 @@
  * reviewer prove which commit is actually serving traffic.
  */
 export interface BuildIdentity {
-  /** Exactly 40 lowercase hexadecimal characters. */
+  /** 40 (SHA-1) or 64 (SHA-256) lowercase hexadecimal characters. */
   readonly sha: string;
   /** Canonical ISO-8601 UTC timestamp. */
   readonly time: string;
@@ -13,13 +13,13 @@ export interface BuildIdentity {
 export const UNKNOWN_BUILD_SHA = '0'.repeat(40);
 export const UNKNOWN_BUILD_TIME = '1970-01-01T00:00:00.000Z';
 
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export function readBuildIdentity(source: NodeJS.ProcessEnv = process.env): BuildIdentity {
   const rawSha = source.APP_BUILD_SHA?.trim() || UNKNOWN_BUILD_SHA;
   if (!SHA_PATTERN.test(rawSha)) {
     throw new Error(
-      'APP_BUILD_SHA must be exactly 40 lowercase hexadecimal characters; ' +
+      'APP_BUILD_SHA must be a 40-character (SHA-1) or 64-character (SHA-256) lowercase hex commit SHA; ' +
         'the image was built without a valid --build-arg APP_BUILD_SHA',
     );
   }

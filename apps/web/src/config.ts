@@ -54,5 +54,5 @@ export function metaBuildSha(
     ?.querySelector('meta[name="app-build"]')
     ?.getAttribute('content')
     ?.trim();
-  return content && /^[0-9a-f]{40}$/.test(content) ? content : UNKNOWN_BUILD_SHA;
+  return content && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(content) ? content : UNKNOWN_BUILD_SHA;
 }

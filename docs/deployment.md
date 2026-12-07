@@ -9,7 +9,7 @@ decides when staging moves.
 
 | Input | Required | Meaning |
 |---|---|---|
-| `commit_sha` | yes | The 40-character release SHA. It must have a published manifest. |
+| `commit_sha` | yes | The release commit SHA: 40 characters (SHA-1) or 64 characters (SHA-256). It must have a published manifest. |
 | `allow_previous_release` | no | Permit a rollback to an ancestor of the deployed release. |
 | `reason` | when rolling back | Non-empty human explanation. Stored in the run log and required by the selection rules. |
 
@@ -47,7 +47,8 @@ push to main deploy without approval.
 
 1. Verifies the workflow ref equals `refs/heads/main`.
 2. Checks out full history.
-3. Validates the input SHA: 40 lowercase hex, the commit exists, and it is an
+3. Validates the input SHA: 40 or 64 lowercase hex characters, the commit
+   exists, and it is an
    ancestor of `HEAD`.
 4. Assumes the deployer role, asserts the caller account with STS, and checks
    the target instance ID and document name.
@@ -100,7 +101,7 @@ rollback needs both the flag and a human reason.
 | Message or symptom | Cause | Correct response |
 |---|---|---|
 | `deployments must be dispatched from refs/heads/main` | Dispatch from another branch/tag | Re-dispatch from `main` |
-| `commit_sha must be exactly 40 lowercase hex` | Typo, short SHA, URL | Use the full lowercase SHA |
+| `commit_sha must be a 40- or 64-character lowercase hex commit SHA` | Typo, short SHA, URL | Use the full lowercase SHA |
 | `commit ... is not an ancestor of the release branch` | SHA from another branch | Pick a commit in main history |
 | `release manifest not found. Wait for the publish job...` | CI has not finished or the SHA was never published | Wait for the main run; check `/<slug>/releases/<sha>` |
 | `ECR digest for ... is ..., manifest says ...` | Tampered/stale manifest or wrong account | Investigate; do not retry blindly |

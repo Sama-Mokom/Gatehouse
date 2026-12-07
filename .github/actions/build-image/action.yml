@@ -78,8 +78,8 @@ runs:
         IMAGE_TAG: ${{ inputs.image_tag }}
       run: |
         set -Eeuo pipefail
-        if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
-          echo "::error::image_tag must be exactly 40 lowercase hex characters"
+        if [[ ! "$IMAGE_TAG" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+          echo "::error::image_tag must be a 40- or 64-character lowercase hex commit SHA"
           exit 1
         fi
 

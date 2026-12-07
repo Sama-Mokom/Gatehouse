@@ -11,7 +11,7 @@ development account.
 | # | Scenario | How to run | Expected result |
 |---|---|---|---|
 | 1 | Base image with a CRITICAL/HIGH finding | Temporarily change a `FROM` digest in a PR to a known-vulnerable base | `Enforce the scan gate` fails with `image scan did not pass; a missing or failed scan is never a pass`; no manifest job runs |
-| 2 | Invalid release SHA format | `Deploy staging` with a short/uppercase SHA | `commit_sha must be exactly 40 lowercase hex characters` before any AWS call |
+| 2 | Invalid release SHA format | `Deploy staging` with a short/uppercase SHA | `commit_sha must be a 40- or 64-character lowercase hex commit SHA` before any AWS call |
 | 16 | Two cold builds of the same commit | Run **Verify reproducibility** | `diff` reports identical file hashes and the summary says `identical` |
 | 20 | Secret or real account ID committed | Open a PR that adds a fake `AKIA...` value outside the allowlisted test file | `secret scan` fails with the gitleaks finding |
 

@@ -14,7 +14,8 @@ unreviewable, because the actual behavior lives in a workflow string.
 
 CI may invoke exactly one SSM document, `Gatehouse-DeployStaging`. The document:
 
-- accepts one `ReleaseSha` with `^[0-9a-f]{40}$`;
+- accepts one `ReleaseSha` with `^(?:[0-9a-f]{40}|[0-9a-f]{64})$` (SHA-1 or
+  SHA-256 repository);
 - accepts one image parameter per service, with an `allowedPattern` that fixes
   the account, region, repository, and digest format;
 - uses `interpolationType: ENV_VAR`;

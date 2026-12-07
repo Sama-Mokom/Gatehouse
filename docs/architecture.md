@@ -217,7 +217,9 @@ The release manifest written by CI:
 
 Rules: relative repository names only; no account ID, registry host, or secret.
 The workflow reconstructs the pull reference from `AWS_ACCOUNT_ID` and
-`AWS_REGION`.
+`AWS_REGION`. The sample shows a 40-character SHA-1 repository; a SHA-256
+repository uses 64-character commit SHAs, and every release validator accepts
+either form.
 
 The host record written to `/opt/<slug>/release.json`:
 

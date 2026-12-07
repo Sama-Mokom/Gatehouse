@@ -64,4 +64,12 @@ describe('metaBuildSha', () => {
     } as unknown as Document;
     expect(metaBuildSha(malformed)).toBe(UNKNOWN_BUILD_SHA);
   });
+
+  it('accepts the 64-character SHA of a SHA-256 repository', () => {
+    const sha256 = 'b'.repeat(64);
+    const doc = {
+      querySelector: () => ({ getAttribute: () => sha256 }),
+    } as unknown as Document;
+    expect(metaBuildSha(doc)).toBe(sha256);
+  });
 });

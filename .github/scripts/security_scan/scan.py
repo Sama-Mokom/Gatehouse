@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Protocol, Sequence
 
-SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+SHA_PATTERN = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-f]{64}$")
 REPOSITORY_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._/-]*$")
 FROM_PATTERN = re.compile(
@@ -216,7 +216,7 @@ def command_drift(args: argparse.Namespace) -> int:
 
 def command_resolve(args: argparse.Namespace) -> int:
     if not SHA_PATTERN.match(args.release):
-        raise ScanError("release must be exactly 40 lowercase hex characters")
+        raise ScanError("release must be a 40- or 64-character lowercase hex commit SHA")
     try:
         manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       commit_sha:
-        description: "Release commit SHA (40 lowercase hex characters)"
+        description: "Release commit SHA (40-character SHA-1 or 64-character SHA-256 hex)"
         required: true
         type: string
       allow_previous_release:
@@ -76,8 +76,8 @@ jobs:
       - name: Validate the release commit
         run: |
           set -Eeuo pipefail
-          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::commit_sha must be exactly 40 lowercase hex characters"
+          if [[ ! "$RELEASE_SHA" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::commit_sha must be a 40- or 64-character lowercase hex commit SHA"
             exit 1
           fi
           git cat-file -e "${RELEASE_SHA}^{commit}" \
@@ -182,7 +182,7 @@ jobs:
           deployed="$(get_parameter "${PARAMETER_PREFIX}/staging/last-deployed-sha")"
           [ -n "$deployed" ] || deployed="unknown"
           for value in "$latest" "$deployed"; do
-            if [ "$value" != "unknown" ] && [ -n "$value" ] && [[ ! "$value" =~ ^[0-9a-f]{40}$ ]]; then
+            if [ "$value" != "unknown" ] && [ -n "$value" ] && [[ ! "$value" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
               echo "::error::ordering state contains a malformed SHA: ${value}"
               exit 1
             fi

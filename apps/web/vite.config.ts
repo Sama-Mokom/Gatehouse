@@ -1,7 +1,7 @@
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-const SHA_PATTERN = /^[0-9a-f]{40}$/;
+const SHA_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const UNKNOWN_SHA = '0'.repeat(40);
 const UNKNOWN_TIME = '1970-01-01T00:00:00.000Z';
 
@@ -13,7 +13,7 @@ interface BuildIdentity {
 export function readBuildIdentity(source: NodeJS.ProcessEnv): BuildIdentity {
   const sha = source.APP_BUILD_SHA?.trim() || UNKNOWN_SHA;
   if (!SHA_PATTERN.test(sha)) {
-    throw new Error('APP_BUILD_SHA must be exactly 40 lowercase hexadecimal characters');
+    throw new Error('APP_BUILD_SHA must be a 40- or 64-character lowercase hexadecimal commit SHA');
   }
   const rawTime = source.APP_BUILD_TIME?.trim() || UNKNOWN_TIME;
   const parsed = Date.parse(rawTime);

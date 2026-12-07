@@ -222,8 +222,8 @@ jobs:
             } >>"$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::the last-deployed parameter is not a 40-hex SHA"
+          if [[ ! "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+            echo "::error::the last-deployed parameter is not a 40- or 64-character commit SHA"
             exit 1
           fi
           manifest="$(aws ssm get-parameter \

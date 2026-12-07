@@ -31,7 +31,7 @@ readonly LOCK_FILE="${STATE_DIR}/deploy.lock"
 readonly FAILURE_FILE="${STATE_DIR}/last-failure.txt"
 readonly LOG_PREFIX="[${PROJECT_SLUG}-deploy]"
 
-readonly RELEASE_SHA_PATTERN='^[0-9a-f]{40}$'
+readonly RELEASE_SHA_PATTERN='^([0-9a-f]{40}|[0-9a-f]{64})$'
 readonly DIGEST_PATTERN='^sha256:[0-9a-f]{64}$'
 
 PHASE="preflight"
@@ -100,7 +100,7 @@ trap on_error ERR
 
 usage() {
     cat <<EOF
-Usage: ${0##*/} --release-sha <40 hex> \\
+Usage: ${0##*/} --release-sha <40- or 64-character hex> \\
          --image api=<registry>/<repository>@sha256:<64 hex> \\
          --image web=<registry>/<repository>@sha256:<64 hex> \\
          [--scan-status passed|not-recorded]
@@ -190,9 +190,9 @@ fetch_web_identity() {
         log "web /config.js is not served with Cache-Control: no-store"
         return 1
     fi
-    web_build_sha="$(sed -n 's/.*"buildSha":"\([0-9a-f]\{40\}\)".*/\1/p' <<<"$config_response" | head -n 1)"
+    web_build_sha="$(sed -n 's/.*"buildSha":"\([0-9a-f]\{40,64\}\)".*/\1/p' <<<"$config_response" | head -n 1)"
     index_body="$(curl --fail --silent --show-error "http://127.0.0.1:8080/")" || return 1
-    web_meta_sha="$(sed -n 's/.*name="app-build" content="\([0-9a-f]\{40\}\)".*/\1/p' <<<"$index_body" | head -n 1)"
+    web_meta_sha="$(sed -n 's/.*name="app-build" content="\([0-9a-f]\{40,64\}\)".*/\1/p' <<<"$index_body" | head -n 1)"
 }
 
 verify_identity() {
@@ -360,7 +360,7 @@ require_tools
 
 [[ "$PROJECT_SLUG" =~ ^[a-z][a-z0-9]*$ ]] || die "project slug is not rendered; reinstall the script with infra/bootstrap-host.sh"
 [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || die "region is not rendered; reinstall the script with infra/bootstrap-host.sh"
-[[ "$release_sha" =~ $RELEASE_SHA_PATTERN ]] || die "--release-sha must be exactly 40 lowercase hex characters"
+[[ "$release_sha" =~ $RELEASE_SHA_PATTERN ]] || die "--release-sha must be a 40- or 64-character lowercase hex commit SHA"
 case "$scan_status" in
     passed|not-recorded) : ;;
     *) die "--scan-status must be passed or not-recorded" ;;
