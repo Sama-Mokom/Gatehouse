@@ -1,0 +1,82 @@
+name: config (reusable)
+
+# Validate platform.config.yaml once and expose the contract as job outputs.
+# Callers must grant only `contents: read`.
+
+on:
+  workflow_call:
+    outputs:
+      images:
+        description: JSON array of image entries
+        value: ${{ jobs.validate.outputs.images }}
+      project:
+        value: ${{ jobs.validate.outputs.project }}
+      display_name:
+        value: ${{ jobs.validate.outputs.display_name }}
+      release_branch:
+        value: ${{ jobs.validate.outputs.release_branch }}
+      environment:
+        value: ${{ jobs.validate.outputs.environment }}
+      parameter_prefix:
+        value: ${{ jobs.validate.outputs.parameter_prefix }}
+      region:
+        value: ${{ jobs.validate.outputs.region }}
+      ssm_document:
+        value: ${{ jobs.validate.outputs.ssm_document }}
+      ssm_document_version:
+        value: ${{ jobs.validate.outputs.ssm_document_version }}
+      lockfiles:
+        value: ${{ jobs.validate.outputs.lockfiles }}
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate platform.config.yaml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.config.outputs.images }}
+      project: ${{ steps.config.outputs.project }}
+      display_name: ${{ steps.config.outputs.display_name }}
+      release_branch: ${{ steps.config.outputs.release_branch }}
+      environment: ${{ steps.config.outputs.environment }}
+      parameter_prefix: ${{ steps.config.outputs.parameter_prefix }}
+      region: ${{ steps.config.outputs.region }}
+      ssm_document: ${{ steps.config.outputs.ssm_document }}
+      ssm_document_version: ${{ steps.config.outputs.ssm_document_version }}
+      lockfiles: ${{ steps.config.outputs.lockfiles }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned validation dependencies
+        run: python3 -m pip install --quiet --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Validate and emit outputs
+        id: config
+        run: python3 .github/scripts/platform_config.py outputs --quiet
+
+      - name: Summarise the validated contract
+        run: |
+          {
+            echo "## Platform configuration"
+            echo
+            echo "- project: \`${{ steps.config.outputs.project }}\`"
+            echo "- release branch: \`${{ steps.config.outputs.release_branch }}\`"
+            echo "- environment: \`${{ steps.config.outputs.environment }}\`"
+            echo "- region: \`${{ steps.config.outputs.region }}\`"
+            echo
+            echo "| Image | Repository | Smoke |"
+            echo "|---|---|---|"
+            jq -r '.[] | "| \(.name) | \(.repository) | \(.smoke.path) → \(.smoke.expect) |"' \
+              <<< '${{ steps.config.outputs.images }}'
+          } >>"$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,427 @@
+name: Deploy staging
+
+# Manual, approval-gated deployment from the release branch. The job runs in
+# the GitHub `staging` environment; that environment is the security boundary
+# named by the deployer role's OIDC subject. No build happens here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: "Release commit SHA (40 lowercase hex characters)"
+        required: true
+        type: string
+      allow_previous_release:
+        description: "Allow a rollback to an ancestor of the deployed release"
+        required: false
+        default: false
+        type: boolean
+      reason:
+        description: "Required when allow_previous_release is true"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gatehouse-staging-deployment
+  cancel-in-progress: false
+
+jobs:
+  config:
+    name: config
+    permissions:
+      contents: read
+    uses: ./.github/workflows/config.yml
+
+  deploy:
+    name: deploy staging
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+      STAGING_INSTANCE_ID: ${{ vars.STAGING_INSTANCE_ID }}
+      SSM_DOCUMENT_NAME: ${{ vars.SSM_DOCUMENT_NAME }}
+      SSM_DOCUMENT_VERSION: ${{ needs.config.outputs.ssm_document_version }}
+      PARAMETER_PREFIX: ${{ needs.config.outputs.parameter_prefix }}
+      BRANCH: ${{ needs.config.outputs.release_branch }}
+      IMAGES: ${{ needs.config.outputs.images }}
+      RELEASE_SHA: ${{ inputs.commit_sha }}
+      ALLOW_PREVIOUS: ${{ inputs.allow_previous_release }}
+      REASON: ${{ inputs.reason }}
+      GITHUB_REF_VALUE: ${{ github.ref }}
+    steps:
+      - name: Verify the workflow ref is the release branch
+        run: |
+          set -Eeuo pipefail
+          if [ "$GITHUB_REF_VALUE" != "refs/heads/${BRANCH}" ]; then
+            echo "::error::deployments must be dispatched from refs/heads/${BRANCH}, got ${GITHUB_REF_VALUE}"
+            exit 1
+          fi
+
+      - name: Check out full history from the release branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
+
+      - name: Validate the release commit
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::commit_sha must be exactly 40 lowercase hex characters"
+            exit 1
+          fi
+          git cat-file -e "${RELEASE_SHA}^{commit}" \
+            || { echo "::error::commit ${RELEASE_SHA} does not exist in this repository"; exit 1; }
+          if ! git merge-base --is-ancestor "$RELEASE_SHA" HEAD; then
+            echo "::error::commit ${RELEASE_SHA} is not an ancestor of the release branch"
+            exit 1
+          fi
+
+      - name: Configure the deploy role
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: gatehouse-deploy-${{ github.run_id }}
+          mask-aws-account-id: true
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
+      - name: Assert the caller account, target, and document
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$AWS_ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "::error::AWS_ACCOUNT_ID is missing or malformed"
+            exit 1
+          fi
+          actual="$(aws sts get-caller-identity --query Account --output text)"
+          if [ "$actual" != "$AWS_ACCOUNT_ID" ]; then
+            echo "::error::assumed identity is in account ${actual}, expected ${AWS_ACCOUNT_ID}"
+            exit 1
+          fi
+          if [[ ! "$STAGING_INSTANCE_ID" =~ ^i-[0-9a-f]{8,17}$ ]]; then
+            echo "::error::STAGING_INSTANCE_ID is missing or malformed"
+            exit 1
+          fi
+          if [ "$SSM_DOCUMENT_NAME" != "${{ needs.config.outputs.ssm_document }}" ]; then
+            echo "::error::SSM_DOCUMENT_NAME does not match platform.config.yaml aws.ssm_document"
+            exit 1
+          fi
+          if [[ ! "$SSM_DOCUMENT_VERSION" =~ ^[0-9]+$ ]]; then
+            echo "::error::the pinned SSM document version is invalid"
+            exit 1
+          fi
+
+      - name: Resolve and verify the release manifest
+        run: |
+          set -Eeuo pipefail
+          manifest_name="${PARAMETER_PREFIX}/releases/${RELEASE_SHA}"
+          error_file="$(mktemp)"
+          if ! manifest="$(aws ssm get-parameter \
+              --name "$manifest_name" \
+              --query 'Parameter.Value' \
+              --output text 2>"$error_file")"; then
+            cat "$error_file" >&2
+            echo "::error::release manifest not found. Wait for the publish job on the release branch to finish."
+            exit 1
+          fi
+          jq -e --arg sha "$RELEASE_SHA" '.schema == 1 and .sha == $sha' <<<"$manifest" >/dev/null \
+            || { echo "::error::release manifest failed schema or SHA validation"; exit 1; }
+
+          config_services="$(jq -r '[.[].name] | sort | join(" ")' <<<"$IMAGES")"
+          manifest_services="$(jq -r '.images | keys | sort | join(" ")' <<<"$manifest")"
+          if [ "$config_services" != "$manifest_services" ]; then
+            echo "::error::release manifest images (${manifest_services}) do not match the configured services (${config_services})"
+            exit 1
+          fi
+
+          printf '%s' "$manifest" >release.json
+          while IFS=$'\t' read -r name repository tag digest; do
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::manifest digest for ${name} is malformed"
+              exit 1
+            fi
+            if [ "$tag" != "$RELEASE_SHA" ]; then
+              echo "::error::manifest tag for ${name} is ${tag}, expected ${RELEASE_SHA}"
+              exit 1
+            fi
+            published="$(aws ecr describe-images \
+              --repository-name "$repository" \
+              --image-ids imageTag="$tag" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text 2>/dev/null || true)"
+            if [ "$published" != "$digest" ]; then
+              echo "::error::ECR digest for ${name} is ${published:-none}, manifest says ${digest}"
+              exit 1
+            fi
+          done < <(jq -r '.images | to_entries[] | [.key, .value.repository, .value.tag, .value.digest] | @tsv' <<<"$manifest")
+
+          scan_status="$(jq -r '.scan.status // empty' <<<"$manifest")"
+          case "$scan_status" in
+            passed|not-recorded) : ;;
+            *) echo "::error::release scan status is ${scan_status:-missing}; the release is not acceptable"; exit 1 ;;
+          esac
+          echo "SCAN_STATUS=${scan_status}" >>"$GITHUB_ENV"
+
+      - name: Read ordering state
+        run: |
+          set -Eeuo pipefail
+          get_parameter() {
+            aws ssm get-parameter --name "$1" --query 'Parameter.Value' --output text 2>/dev/null || true
+          }
+          latest="$(get_parameter "${PARAMETER_PREFIX}/staging/latest")"
+          deployed="$(get_parameter "${PARAMETER_PREFIX}/staging/last-deployed-sha")"
+          [ -n "$deployed" ] || deployed="unknown"
+          for value in "$latest" "$deployed"; do
+            if [ "$value" != "unknown" ] && [ -n "$value" ] && [[ ! "$value" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::ordering state contains a malformed SHA: ${value}"
+              exit 1
+            fi
+          done
+          echo "LATEST=${latest}" >>"$GITHUB_ENV"
+          echo "DEPLOYED=${deployed}" >>"$GITHUB_ENV"
+
+      - name: Apply the selection rules
+        run: |
+          set -Eeuo pipefail
+          git fetch --no-tags origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+          tip="$(git rev-parse "refs/remotes/origin/${BRANCH}")"
+          echo "TIP=${tip}" >>"$GITHUB_ENV"
+
+          mode=""
+          if [ "$RELEASE_SHA" = "$tip" ] && [ "$RELEASE_SHA" = "$LATEST" ]; then
+            if [ "$DEPLOYED" != "unknown" ] && ! git merge-base --is-ancestor "$DEPLOYED" "$RELEASE_SHA"; then
+              echo "::error::the deployed release is not an ancestor of this release; use rollback"
+              exit 1
+            fi
+            mode="normal"
+          elif [ "$RELEASE_SHA" = "$DEPLOYED" ]; then
+            mode="idempotent"
+          elif [ "$ALLOW_PREVIOUS" = "true" ]; then
+            if [ -z "$(printf '%s' "$REASON" | tr -d '[:space:]')" ]; then
+              echo "::error::allow_previous_release requires a non-empty reason"
+              exit 1
+            fi
+            if [ "$DEPLOYED" != "unknown" ] && ! git merge-base --is-ancestor "$RELEASE_SHA" "$DEPLOYED"; then
+              echo "::error::rollback targets must be ancestors of the deployed release"
+              exit 1
+            fi
+            mode="rollback"
+          else
+            echo "::error::not the release-branch tip, not the latest published release, and not the deployed release"
+            exit 1
+          fi
+
+          echo "MODE=${mode}" >>"$GITHUB_ENV"
+          {
+            echo "### Selection"
+            echo
+            echo "- mode: \`${mode}\`"
+            echo "- tip: \`${tip}\`"
+            echo "- latest: \`${LATEST:-missing}\`"
+            echo "- deployed: \`${DEPLOYED}\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Send the restricted SSM command
+        run: |
+          set -Eeuo pipefail
+          registry="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          echo "::add-mask::$registry"
+          params_file="$(mktemp)"
+          jq -cn \
+            --arg sha "$RELEASE_SHA" \
+            --arg scan "$SCAN_STATUS" \
+            --arg account "$AWS_ACCOUNT_ID" \
+            --arg region "$AWS_REGION" \
+            --argjson images "$IMAGES" \
+            --slurpfile manifest release.json \
+            '{ ReleaseSha: [$sha], ScanStatus: [$scan] }
+             + (
+                 $images
+                 | map({
+                     key: .ssm_parameter,
+                     value: [
+                       $account + ".dkr.ecr." + $region + ".amazonaws.com/"
+                       + $manifest[0].images[.name].repository + "@"
+                       + $manifest[0].images[.name].digest
+                     ]
+                   })
+                 | from_entries
+               )' >"$params_file"
+          chmod 0600 "$params_file"
+          jq -e 'all(.[]; type == "array" and length == 1)' "$params_file" >/dev/null \
+            || { echo "::error::could not build SSM parameters"; exit 1; }
+
+          while IFS= read -r reference; do
+            echo "::add-mask::$reference"
+          done < <(jq -r '.[] | .[0]' "$params_file" | grep -v "$RELEASE_SHA" || true)
+
+          command_id="$(aws ssm send-command \
+            --document-name "$SSM_DOCUMENT_NAME" \
+            --document-version "$SSM_DOCUMENT_VERSION" \
+            --instance-ids "$STAGING_INSTANCE_ID" \
+            --parameters "file://${params_file}" \
+            --timeout-seconds 1200 \
+            --max-concurrency 1 \
+            --max-errors 0 \
+            --comment "Gatehouse ${RELEASE_SHA} (${MODE})" \
+            --query 'Command.CommandId' \
+            --output text)"
+          rm -f -- "$params_file"
+          if [[ ! "$command_id" =~ ^[0-9a-f-]{36}$ ]]; then
+            echo "::error::SSM returned a malformed command ID"
+            exit 1
+          fi
+          echo "::add-mask::$command_id"
+          echo "COMMAND_ID=${command_id}" >>"$GITHUB_ENV"
+          echo "SSM command ${command_id} sent in mode ${MODE}."
+
+      - name: Wait for the host to finish
+        run: |
+          set -Eeuo pipefail
+          deadline=$((SECONDS + 1300))
+          status=""
+          invocation=""
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            error_file="$(mktemp)"
+            if invocation="$(aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$STAGING_INSTANCE_ID" \
+                --output json 2>"$error_file")"; then
+              status="$(jq -r '.Status' <<<"$invocation")"
+              case "$status" in
+                Pending|InProgress|Delayed) sleep 5 ;;
+                Success) break ;;
+                *)
+                  echo "::error::SSM command ended with status ${status}"
+                  jq -r '.StandardOutputContent // ""' <<<"$invocation" >&2 || true
+                  jq -r '.StandardErrorContent // ""' <<<"$invocation" >&2 || true
+                  exit 1
+                  ;;
+              esac
+            else
+              if grep -q 'InvocationDoesNotExist' "$error_file"; then
+                sleep 5
+                continue
+              fi
+              cat "$error_file" >&2
+              echo "::error::could not read the SSM command invocation"
+              exit 1
+            fi
+            rm -f -- "$error_file"
+          done
+
+          if [ "$status" != "Success" ]; then
+            echo "::error::SSM command did not finish within the deadline; it may still be running on the host"
+            exit 1
+          fi
+
+          jq -r '.StandardOutputContent // ""' <<<"$invocation" >host-stdout.txt
+          jq -r '.StandardErrorContent // ""' <<<"$invocation" >host-stderr.txt
+          echo "SSM command completed successfully."
+          if [ -s host-stderr.txt ]; then
+            echo "Host stderr (informational):" >&2
+            cat host-stderr.txt >&2
+          fi
+
+      - name: Verify the host's identity evidence
+        run: |
+          set -Eeuo pipefail
+          value_of() {
+            awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print; exit }' host-stdout.txt
+          }
+          for key in release_sha action version_sha version_build_time web_build_sha web_meta_sha scan_status migration_step_completed; do
+            if ! grep -q "^${key}=" host-stdout.txt; then
+              echo "::error::host evidence is missing the stable key ${key}"
+              cat host-stdout.txt >&2
+              exit 1
+            fi
+          done
+
+          host_release="$(value_of release_sha)"
+          host_action="$(value_of action)"
+          host_version_sha="$(value_of version_sha)"
+          host_version_time="$(value_of version_build_time)"
+          host_web_build="$(value_of web_build_sha)"
+          host_web_meta="$(value_of web_meta_sha)"
+          host_scan="$(value_of scan_status)"
+          host_migration="$(value_of migration_step_completed)"
+
+          [ "$host_release" = "$RELEASE_SHA" ] || { echo "::error::host release ${host_release} != ${RELEASE_SHA}"; exit 1; }
+          [ "$host_version_sha" = "$RELEASE_SHA" ] || { echo "::error::API version ${host_version_sha} != ${RELEASE_SHA}"; exit 1; }
+          [ "$host_web_build" = "$RELEASE_SHA" ] || { echo "::error::web config ${host_web_build} != ${RELEASE_SHA}"; exit 1; }
+          [ "$host_web_meta" = "$RELEASE_SHA" ] || { echo "::error::web meta ${host_web_meta} != ${RELEASE_SHA}"; exit 1; }
+          if [[ ! "$host_version_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]]; then
+            echo "::error::host build time is not ISO-8601 UTC: ${host_version_time}"
+            exit 1
+          fi
+          if [ "$host_scan" != "$SCAN_STATUS" ]; then
+            echo "::error::host scan status ${host_scan} != manifest ${SCAN_STATUS}"
+            exit 1
+          fi
+
+          if [ "$MODE" = "idempotent" ]; then
+            [ "$host_action" = "noop" ] || { echo "::error::idempotent deploy reported action ${host_action}"; exit 1; }
+            [ "$host_migration" = "false" ] || { echo "::error::no-op deploy ran migrations"; exit 1; }
+          else
+            [ "$host_action" = "recreate" ] || { echo "::error::${MODE} deploy reported action ${host_action}"; exit 1; }
+            [ "$host_migration" = "true" ] || { echo "::error::host did not complete the migration step"; exit 1; }
+          fi
+
+          {
+            echo "HOST_ACTION=${host_action}" >>"$GITHUB_ENV"
+            echo "HOST_VERSION_TIME=${host_version_time}" >>"$GITHUB_ENV"
+            echo "HOST_MIGRATION=${host_migration}" >>"$GITHUB_ENV"
+          }
+
+      - name: Verify the deployment record
+        run: |
+          set -Eeuo pipefail
+          recorded="$(aws ssm get-parameter \
+            --name "${PARAMETER_PREFIX}/staging/last-deployed-sha" \
+            --query 'Parameter.Value' \
+            --output text 2>/dev/null || true)"
+          if [ -z "$recorded" ] || [ "$recorded" = "None" ]; then
+            echo "::error::the host deployment record was not updated; verify that the record step is installed on the host"
+            exit 1
+          fi
+          if [ "$recorded" != "$RELEASE_SHA" ]; then
+            echo "::error::last-deployed-sha is ${recorded}, expected ${RELEASE_SHA}"
+            exit 1
+          fi
+          echo "RECORD_PATH=/var/lib/${PARAMETER_PREFIX#/}-deploy/current-release.env" >>"$GITHUB_ENV"
+
+      - name: Write the deployment summary
+        run: |
+          {
+            echo "## Staging deployment"
+            echo
+            echo "| Field | Value |"
+            echo "|---|---|"
+            echo "| Release | \`${RELEASE_SHA}\` |"
+            echo "| Workflow ref | \`${GITHUB_REF_VALUE}\` |"
+            echo "| Selection mode | \`${MODE}\` |"
+            echo "| Latest published | \`${LATEST:-missing}\` |"
+            echo "| Previously deployed | \`${DEPLOYED}\` |"
+            echo "| Host action | \`${HOST_ACTION}\` |"
+            echo "| Migration completed | \`${HOST_MIGRATION}\` |"
+            echo "| API / web build sha | \`${RELEASE_SHA}\` |"
+            echo "| Host build time | \`${HOST_VERSION_TIME}\` |"
+            echo "| Manifest scan status | \`${SCAN_STATUS}\` |"
+            echo "| Scan artifact | \`release-scan-${RELEASE_SHA}\` |"
+            echo "| SSM command | \`${COMMAND_ID}\` |"
+            echo "| Deployment record | \`${RECORD_PATH}\` (verified) |"
+            echo
+            echo "Image digests:"
+            echo
+            jq -r '.images | to_entries[] | "- \(.key): `\(.value.digest)`"' release.json
+          } >>"$GITHUB_STEP_SUMMARY"

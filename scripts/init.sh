@@ -195,8 +195,12 @@ placeholder_values = {
     "<OWNER>": owner,
     "<REPO>": repo,
 }
-# Account IDs are deliberately absent: they are GitHub variables, never files.
-infra_paths = sorted(Path("infra").rglob("*")) if Path("infra").exists() else []
+# Only CloudFormation templates are scanned. Scripts and JSON documents contain
+# placeholder tokens as part of their rendering logic; rewriting those would
+# break registration and bootstrap.
+infra_paths = []
+if Path("infra").exists():
+    infra_paths = sorted(Path("infra").glob("*.yaml")) + sorted(Path("infra").glob("*.yml"))
 for path in infra_paths:
     if not path.is_file() or path.suffix not in {".yaml", ".yml", ".json", ".sh", ".env"}:
         continue

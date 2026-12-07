@@ -1,0 +1,44 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Gatehouse staging deployment. Accepts one validated release SHA and one digest-pinned image per service, then invokes only the fixed host script. No arbitrary shell command is accepted.",
+  "parameters": {
+    "ReleaseSha": {
+      "type": "String",
+      "description": "Release commit SHA. Exactly 40 lowercase hex characters.",
+      "allowedPattern": "^[0-9a-f]{40}$"
+    },
+    "<API_SSM_PARAMETER>": {
+      "type": "String",
+      "description": "Full API image reference, digest-pinned in this account and region.",
+      "allowedPattern": "^<ACCOUNT_ID>\\.dkr\\.ecr\\.<REGION>\\.amazonaws\\.com/<API_REPOSITORY>@sha256:[0-9a-f]{64}$"
+    },
+    "<WEB_SSM_PARAMETER>": {
+      "type": "String",
+      "description": "Full web image reference, digest-pinned in this account and region.",
+      "allowedPattern": "^<ACCOUNT_ID>\\.dkr\\.ecr\\.<REGION>\\.amazonaws\\.com/<WEB_REPOSITORY>@sha256:[0-9a-f]{64}$"
+    },    "ScanStatus": {
+      "type": "String",
+      "description": "Result of the release-path image scan. Passed through to the release record.",
+      "allowedValues": ["passed", "not-recorded"],
+      "default": "not-recorded"
+    }
+  },
+  "mainSteps": [
+    {
+      "name": "deployRelease",
+      "action": "aws:runShellScript",
+      "timeoutSeconds": 1200,
+      "precondition": {
+        "StringEquals": ["platformType", "Linux"]
+      },
+      "inputs": {
+        "interpolationType": "ENV_VAR",
+        "runCommand": [
+          "set -eu",
+          "test -x /usr/local/sbin/<PROJECT_SLUG>-deploy || { echo 'the fixed deploy script is not installed; run infra/bootstrap-host.sh' >&2; exit 1; }",
+          "exec /usr/local/sbin/<PROJECT_SLUG>-deploy --release-sha \"$ReleaseSha\" --image \"api=$<API_SSM_PARAMETER>\" --image \"web=$<WEB_SSM_PARAMETER>\" --scan-status \"$ScanStatus\""
+        ]
+      }
+    }
+  ]
+}

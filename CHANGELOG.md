@@ -30,5 +30,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gate, plus the validated release manifest written to SSM Parameter Store and
   the explicit release-branch tip check for `/staging/latest`.
 - Idempotent infrastructure teardown script in dependency order.
+- Host bootstrap that installs Docker Engine with the Compose plugin, AWS CLI
+  v2, jq, and PyYAML; creates host directories; installs the compose file and
+  the fixed root-owned deploy script; and verifies the instance identity.
+- A restricted SSM Command document with one release SHA parameter, one
+  digest-pattern image parameter per service, `ENV_VAR` interpolation, a Linux
+  precondition, and one fixed host script invocation; a registration script
+  that renders, updates, versions, and prints the required config pin.
+- The approval-gated deploy workflow: ref, SHA, and ancestry validation;
+  manifest resolution and ECR digest verification; strict selection rules;
+  restricted SSM invocation; invocation polling; independent verification of
+  host identity evidence and the deployment record; and a verified summary.
+- The host deploy script: digest pulls with OCI revision verification, a
+  candidate environment file, an idempotent no-op path, one-shot migrations,
+  service recreation and health checks, smoke tests, build-identity proof, the
+  release record, and failure semantics with pre-migration rollback only.
 
 [Unreleased]: https://github.com/OWNER/REPO/compare/v1.0.0...HEAD
