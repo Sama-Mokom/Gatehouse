@@ -89,6 +89,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    # The API image's HTTP health check does not apply to a queue worker.
+    healthcheck:
+      disable: true
     stop_grace_period: 30s
     restart: unless-stopped
 
@@ -104,6 +107,8 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      disable: true
     stop_grace_period: 30s
     restart: unless-stopped
 

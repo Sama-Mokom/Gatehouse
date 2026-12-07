@@ -16,5 +16,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   public configuration generated at container start.
 - Local Docker Compose stack, Makefile, and local verification script.
 - Apache-2.0 license, contribution guide, security policy, and code of conduct.
+- CI workflow: configuration validation, API and web quality gates, compose
+  validation, and pull-request image builds with smoke tests and a blocking
+  Trivy scan.
+- One reusable image-build workflow backed by one composite build recipe, with
+  permission-separated validation and publish jobs, OCI provenance and SBOM on
+  publication, and reproducibility hash artifacts.
 
 [Unreleased]: https://github.com/OWNER/REPO/compare/v1.0.0...HEAD

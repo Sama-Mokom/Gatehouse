@@ -1,0 +1,269 @@
+name: CI
+
+# Pull requests: quality gates, a compose check, a local image build, a
+# container smoke test, and a blocking Trivy scan. No AWS credentials.
+# Pushes to the release branch: the same gates, then the same build recipe with
+# publication enabled (scan-release and the release manifest follow).
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  config:
+    name: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      images: ${{ steps.config.outputs.images }}
+      project: ${{ steps.config.outputs.project }}
+      release_branch: ${{ steps.config.outputs.release_branch }}
+      environment: ${{ steps.config.outputs.environment }}
+      parameter_prefix: ${{ steps.config.outputs.parameter_prefix }}
+      region: ${{ steps.config.outputs.region }}
+      ssm_document: ${{ steps.config.outputs.ssm_document }}
+      ssm_document_version: ${{ steps.config.outputs.ssm_document_version }}
+      lockfiles: ${{ steps.config.outputs.lockfiles }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned validation dependencies
+        run: python3 -m pip install --quiet --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Validate platform.config.yaml and emit outputs
+        id: config
+        run: python3 .github/scripts/platform_config.py outputs --quiet
+
+      - name: Summarise the validated contract
+        run: |
+          {
+            echo "## Platform configuration"
+            echo
+            echo "- project: \`${{ steps.config.outputs.project }}\`"
+            echo "- release branch: \`${{ steps.config.outputs.release_branch }}\`"
+            echo "- environment: \`${{ steps.config.outputs.environment }}\`"
+            echo "- region: \`${{ steps.config.outputs.region }}\`"
+            echo
+            echo "| Image | Repository | Smoke |"
+            echo "|---|---|---|"
+            jq -r '.[] | "| \(.name) | \(.repository) | \(.smoke.path) → \(.smoke.expect) |"' \
+              <<< '${{ steps.config.outputs.images }}'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  api-quality:
+    name: api quality
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16.16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+        env:
+          POSTGRES_USER: gatehouse
+          POSTGRES_PASSWORD: gatehouse-ci-only
+          POSTGRES_DB: gatehouse_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U gatehouse -d gatehouse_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      # Test-only credentials for an ephemeral service container. Not a secret
+      # and never used outside this job.
+      DATABASE_URL: postgres://gatehouse:gatehouse-ci-only@127.0.0.1:5432/gatehouse_test
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/api/package-lock.json
+
+      - name: Install dependencies
+        working-directory: apps/api
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        working-directory: apps/api
+        run: npm run lint
+
+      - name: Type-check
+        working-directory: apps/api
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: apps/api
+        run: npm test
+
+      - name: Integration tests (PostgreSQL service)
+        working-directory: apps/api
+        run: npm run test:integration
+
+      - name: Compile
+        working-directory: apps/api
+        run: npm run build
+
+      - name: Audit production dependencies
+        working-directory: apps/api
+        run: npm audit --omit=dev --audit-level=high
+
+  web-quality:
+    name: web quality
+    needs: config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: apps/web
+        run: npm ci --no-audit --no-fund
+
+      - name: Lint
+        working-directory: apps/web
+        run: npm run lint
+
+      - name: Type-check
+        working-directory: apps/web
+        run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: apps/web
+        run: npm test
+
+      - name: Build
+        working-directory: apps/web
+        run: npm run build
+
+      - name: Audit production dependencies
+        working-directory: apps/web
+        run: npm audit --omit=dev --audit-level=high
+
+  compose-config:
+    name: compose config
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate the staging compose file
+        run: >-
+          docker compose
+          --env-file deploy/env/.env.staging.example
+          -f deploy/compose.staging.yaml
+          config --quiet
+
+      - name: Validate the local compose file
+        run: docker compose -f deploy/compose.local.yaml config --quiet
+
+      - name: Assert the staging compose file never builds
+        run: |
+          if docker compose --env-file deploy/env/.env.staging.example \
+              -f deploy/compose.staging.yaml config | grep -q 'build:'; then
+            echo "::error::staging compose must consume published images, not build them"
+            exit 1
+          fi
+
+  validate-images-api:
+    name: validate image (api)
+    if: ${{ github.event_name != 'push' }}
+    needs: [config, api-quality, compose-config]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: api
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: true
+      file_hash_label: ""
+
+  validate-images-web:
+    name: validate image (web)
+    if: ${{ github.event_name != 'push' }}
+    needs: [config, web-quality, compose-config]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: web
+      push: false
+      image_tag: ${{ github.sha }}
+      scan: true
+      file_hash_label: ""
+
+  publish-images-api:
+    name: publish image (api)
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch)
+    needs: [config, api-quality, compose-config]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: api
+      push: true
+      image_tag: ${{ github.sha }}
+      scan: false
+      aws_role_arn: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
+      aws_region: ${{ vars.AWS_REGION }}
+      aws_account_id: ${{ vars.AWS_ACCOUNT_ID }}
+
+  publish-images-web:
+    name: publish image (web)
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch)
+    needs: [config, web-quality, compose-config]
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/build-image.yml
+    with:
+      service: web
+      push: true
+      image_tag: ${{ github.sha }}
+      scan: false
+      aws_role_arn: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
+      aws_region: ${{ vars.AWS_REGION }}
+      aws_account_id: ${{ vars.AWS_ACCOUNT_ID }}

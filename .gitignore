@@ -19,6 +19,8 @@ coverage/
 .npm-cache/
 .python-deps/
 .test-tmp/
+.tools/
+.tmp-newrepo/
 acl-probe/
 __pycache__/
 *.py[cod]

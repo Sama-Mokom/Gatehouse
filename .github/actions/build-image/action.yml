@@ -1,0 +1,410 @@
+name: Build one image (validate)
+description: >
+  Resolve one service from platform.config.yaml, build it once, smoke-test the
+  exact artifact, optionally scan it, record file hashes, and optionally publish
+  it by immutable SHA tag and return the digest. This composite action is the
+  single build recipe. The calling workflow separates the no-AWS validation job
+  from the OIDC publish job.
+
+inputs:
+  service:
+    description: Key in platform.config.yaml > images
+    required: true
+  push:
+    description: Publish to ECR instead of keeping the image local ("true"/"false")
+    required: true
+  image_tag:
+    description: Commit SHA used as the tag and OCI revision
+    required: true
+  scan:
+    description: Run Trivy and fail on CRITICAL/HIGH findings
+    required: false
+    default: "false"
+  file_hash_label:
+    description: Label for reproducibility hash artifacts; empty disables hashing
+    required: false
+    default: ""
+  aws_role_arn:
+    description: Publisher role assumed through OIDC (push only)
+    required: false
+    default: ""
+  aws_region:
+    description: AWS region (push only)
+    required: false
+    default: ""
+  aws_account_id:
+    description: Expected AWS account ID, asserted by the credentials action
+    required: false
+    default: ""
+
+outputs:
+  digest:
+    description: Published image digest (empty when push is false)
+    value: ${{ steps.digest.outputs.digest }}
+  scan_status:
+    description: "passed when the scan gate ran and passed; empty otherwise"
+    value: ${{ steps.scan_gate.outputs.scan_status }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python for the config validator
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+      with:
+        python-version: "3.12"
+
+    - name: Install pinned Python dependencies
+      shell: bash
+      run: python3 -m pip install --quiet --disable-pip-version-check -r requirements-dev.txt
+
+    - name: Validate the configuration and resolve the service
+      id: config
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+      run: |
+        set -Eeuo pipefail
+        json="$(python3 .github/scripts/platform_config.py resolve --service "$SERVICE")"
+        printf '%s\n' "$json" >"$RUNNER_TEMP/service.json"
+        {
+          echo "context=$(jq -r '.context' "$RUNNER_TEMP/service.json")"
+          echo "dockerfile=$(jq -r '.dockerfile' "$RUNNER_TEMP/service.json")"
+          echo "repository=$(jq -r '.repository' "$RUNNER_TEMP/service.json")"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Validate the commit SHA
+      shell: bash
+      env:
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -Eeuo pipefail
+        if [[ ! "$IMAGE_TAG" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "::error::image_tag must be exactly 40 lowercase hex characters"
+          exit 1
+        fi
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+    - name: Configure the publish role (OIDC)
+      if: inputs.push == 'true'
+      uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+      with:
+        role-to-assume: ${{ inputs.aws_role_arn }}
+        aws-region: ${{ inputs.aws_region }}
+        role-session-name: gatehouse-publish-${{ github.run_id }}
+        mask-aws-account-id: true
+        allowed-account-ids: ${{ inputs.aws_account_id }}
+
+    - name: Log in to ECR
+      if: inputs.push == 'true'
+      uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
+      with:
+        mask-aws-account-id: true
+
+    - name: Check whether the immutable tag already exists
+      if: inputs.push == 'true'
+      id: existing
+      shell: bash
+      env:
+        REPOSITORY: ${{ steps.config.outputs.repository }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -Eeuo pipefail
+        error_file="$(mktemp)"
+        set +e
+        digest="$(aws ecr describe-images \
+          --repository-name "$REPOSITORY" \
+          --image-ids imageTag="$IMAGE_TAG" \
+          --query 'imageDetails[0].imageDigest' \
+          --output text 2>"$error_file")"
+        status=$?
+        set -e
+        if [ "$status" -eq 0 ] && [ -n "$digest" ] && [ "$digest" != "None" ]; then
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::ECR returned a malformed digest for the existing tag"
+            exit 1
+          fi
+          echo "exists=true" >>"$GITHUB_OUTPUT"
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          echo "Reusing the existing immutable tag and its digest."
+        elif grep -q 'ImageNotFoundException' "$error_file"; then
+          echo "exists=false" >>"$GITHUB_OUTPUT"
+        else
+          echo "::error::could not determine whether the tag exists"
+          cat "$error_file" >&2
+          exit 1
+        fi
+
+    - name: Compute build metadata
+      id: meta
+      shell: bash
+      env:
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -Eeuo pipefail
+        created="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        commit_time="$(git show -s --format=%cI "$IMAGE_TAG")"
+        echo "created=$created" >>"$GITHUB_OUTPUT"
+        echo "commit_time=$commit_time" >>"$GITHUB_OUTPUT"
+
+    - name: Compute the build tag
+      id: tag
+      shell: bash
+      env:
+        PUSH: ${{ inputs.push }}
+        SERVICE: ${{ inputs.service }}
+        ACCOUNT_ID: ${{ inputs.aws_account_id }}
+        REGION: ${{ inputs.aws_region }}
+        REPOSITORY: ${{ steps.config.outputs.repository }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+      run: |
+        set -Eeuo pipefail
+        if [ "$PUSH" = "true" ]; then
+          if [[ ! "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
+            echo "::error::aws_account_id is missing or malformed; set the AWS_ACCOUNT_ID repository variable"
+            exit 1
+          fi
+          if [[ ! "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]; then
+            echo "::error::aws_region is missing or malformed; set the AWS_REGION repository variable"
+            exit 1
+          fi
+          registry="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+          echo "::add-mask::$registry"
+          tag="${registry}/${REPOSITORY}:${IMAGE_TAG}"
+        else
+          tag="local/${SERVICE}:ci"
+        fi
+        echo "::add-mask::$tag"
+        echo "tag=$tag" >>"$GITHUB_OUTPUT"
+
+    - name: Build the image (once)
+      id: build
+      if: steps.existing.outputs.exists != 'true'
+      uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+      with:
+        context: ${{ steps.config.outputs.context }}
+        file: ${{ steps.config.outputs.dockerfile }}
+        push: ${{ inputs.push == 'true' }}
+        load: ${{ inputs.push != 'true' }}
+        tags: ${{ steps.tag.outputs.tag }}
+        no-cache: ${{ inputs.file_hash_label != '' }}
+        build-args: |
+          APP_BUILD_SHA=${{ inputs.image_tag }}
+          APP_BUILD_TIME=${{ steps.meta.outputs.created }}
+          APP_SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+        labels: |
+          org.opencontainers.image.revision=${{ inputs.image_tag }}
+          org.opencontainers.image.version=${{ inputs.image_tag }}
+          org.opencontainers.image.created=${{ steps.meta.outputs.created }}
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.title=${{ github.repository }}/${{ inputs.service }}
+        provenance: ${{ inputs.push == 'true' && 'mode=max' || 'false' }}
+        sbom: ${{ inputs.push == 'true' }}
+
+    - name: Resolve the exact artifact to test
+      id: artifact
+      shell: bash
+      env:
+        PUSH: ${{ inputs.push }}
+        EXISTS: ${{ steps.existing.outputs.exists }}
+        EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+        BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+        ACCOUNT_ID: ${{ inputs.aws_account_id }}
+        REGION: ${{ inputs.aws_region }}
+        REPOSITORY: ${{ steps.config.outputs.repository }}
+        SERVICE: ${{ inputs.service }}
+        TAG: ${{ steps.tag.outputs.tag }}
+      run: |
+        set -Eeuo pipefail
+        if [ "$PUSH" = "true" ]; then
+          if [ "$EXISTS" = "true" ]; then
+            digest="$EXISTING_DIGEST"
+          else
+            digest="$BUILD_DIGEST"
+          fi
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::no valid image digest was produced"
+            exit 1
+          fi
+          ref="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${REPOSITORY}@${digest}"
+        else
+          ref="$TAG"
+        fi
+        echo "::add-mask::$ref"
+        echo "ref=$ref" >>"$GITHUB_OUTPUT"
+
+    - name: Prepare the smoke-test environment
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+      run: |
+        # The demo services need a non-secret environment that satisfies their
+        # startup checks. A third service must add its case here.
+        case "$SERVICE" in
+          api)
+            printf '%s' '{"DATABASE_URL":"postgres://smoke:smoke@127.0.0.1:1/smoke","PORT":"8000"}' \
+              >"$RUNNER_TEMP/smoke-env.json"
+            ;;
+          web)
+            printf '%s' '{"APP_API_URL":"/api","APP_PUBLIC_FLAG":"true"}' \
+              >"$RUNNER_TEMP/smoke-env.json"
+            ;;
+          *)
+            echo "::error::no smoke-test environment is defined for service $SERVICE"
+            exit 1
+            ;;
+        esac
+
+    - name: Pull the published digest before testing it
+      if: inputs.push == 'true'
+      shell: bash
+      env:
+        IMAGE_REF: ${{ steps.artifact.outputs.ref }}
+      run: docker pull "$IMAGE_REF"
+
+    - name: Smoke-test the exact artifact
+      shell: bash
+      env:
+        SERVICE_JSON: ${{ runner.temp }}/service.json
+        IMAGE_REF: ${{ steps.artifact.outputs.ref }}
+        BUILD_SHA: ${{ inputs.image_tag }}
+        SMOKE_ENV_FILE: ${{ runner.temp }}/smoke-env.json
+      run: bash .github/scripts/smoke-test.sh
+
+    - name: Scan for CRITICAL and HIGH findings (gate)
+      id: scan_table
+      if: inputs.scan == 'true'
+      continue-on-error: true
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ steps.artifact.outputs.ref }}
+        format: table
+        exit-code: "1"
+        ignore-unfixed: true
+        vuln-type: os,library
+        severity: CRITICAL,HIGH
+
+    - name: Write the SARIF report
+      if: always() && inputs.scan == 'true'
+      continue-on-error: true
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        image-ref: ${{ steps.artifact.outputs.ref }}
+        format: sarif
+        output: trivy-${{ inputs.service }}.sarif
+        exit-code: "0"
+        ignore-unfixed: true
+        vuln-type: os,library
+        severity: CRITICAL,HIGH
+
+    - name: Upload scan reports
+      if: always() && inputs.scan == 'true'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: image-scan-${{ inputs.service }}-${{ inputs.image_tag }}
+        path: trivy-*.sarif
+        retention-days: 90
+        if-no-files-found: warn
+
+    - name: Enforce the scan gate
+      id: scan_gate
+      if: inputs.scan == 'true'
+      shell: bash
+      env:
+        TABLE_OUTCOME: ${{ steps.scan_table.outcome }}
+      run: |
+        set -Eeuo pipefail
+        if [ "$TABLE_OUTCOME" != "success" ]; then
+          echo "::error::image scan did not pass; a missing or failed scan is never a pass"
+          exit 1
+        fi
+        echo "scan_status=passed" >>"$GITHUB_OUTPUT"
+
+    - name: Hash application files
+      if: inputs.file_hash_label != ''
+      shell: bash
+      env:
+        IMAGE_REF: ${{ steps.artifact.outputs.ref }}
+        SERVICE: ${{ inputs.service }}
+        LABEL: ${{ inputs.file_hash_label }}
+      run: bash .github/scripts/file-hashes.sh
+
+    - name: Upload file hashes
+      if: inputs.file_hash_label != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: file-hashes-${{ inputs.file_hash_label }}-${{ inputs.service }}
+        path: file-hashes-${{ inputs.file_hash_label }}-${{ inputs.service }}.txt
+        retention-days: 30
+
+    - name: Resolve the published digest
+      id: digest
+      if: inputs.push == 'true'
+      shell: bash
+      env:
+        REPOSITORY: ${{ steps.config.outputs.repository }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+        EXISTS: ${{ steps.existing.outputs.exists }}
+        EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+        BUILD_DIGEST: ${{ steps.build.outputs.digest }}
+      run: |
+        set -Eeuo pipefail
+        if [ "$EXISTS" = "true" ]; then
+          digest="$EXISTING_DIGEST"
+        else
+          digest=""
+          for attempt in 1 2 3 4 5; do
+            digest="$(aws ecr describe-images \
+              --repository-name "$REPOSITORY" \
+              --image-ids imageTag="$IMAGE_TAG" \
+              --query 'imageDetails[0].imageDigest' \
+              --output text 2>/dev/null || true)"
+            if [ -n "$digest" ] && [ "$digest" != "None" ]; then
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$digest" ] || [ "$digest" = "None" ]; then
+            echo "::error::ECR did not report a digest for the published tag"
+            exit 1
+          fi
+          if [ -n "$BUILD_DIGEST" ] && [ "$BUILD_DIGEST" != "$digest" ]; then
+            echo "::error::the digest ECR reports differs from the digest the build produced"
+            exit 1
+          fi
+        fi
+        if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::published digest is malformed"
+          exit 1
+        fi
+        echo "::add-mask::$digest"
+        echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+    - name: Write the build summary
+      if: always()
+      shell: bash
+      env:
+        SERVICE: ${{ inputs.service }}
+        PUSH: ${{ inputs.push }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+        IMAGE_REF: ${{ steps.artifact.outputs.ref }}
+        DIGEST: ${{ steps.digest.outputs.digest }}
+        SCAN_STATUS: ${{ steps.scan_gate.outputs.scan_status }}
+        SCAN_REQUESTED: ${{ inputs.scan }}
+        FILE_HASH_LABEL: ${{ inputs.file_hash_label }}
+      run: |
+        {
+          echo "## Image: ${SERVICE}"
+          echo
+          echo "| Field | Value |"
+          echo "|---|---|"
+          echo "| Commit / tag | \`${IMAGE_TAG}\` |"
+          echo "| Published | \`${PUSH}\` |"
+          echo "| Digest | \`${DIGEST:-not-published}\` |"
+          echo "| Scan requested | \`${SCAN_REQUESTED}\` |"
+          echo "| Scan gate | \`${SCAN_STATUS:-not-run}\` |"
+          echo "| File-hash label | \`${FILE_HASH_LABEL:-none}\` |"
+          echo
+          echo "Smoke-tested artifact: \`${IMAGE_REF:-not-resolved}\`"
+        } >>"$GITHUB_STEP_SUMMARY"

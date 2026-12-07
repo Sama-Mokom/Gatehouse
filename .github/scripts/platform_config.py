@@ -658,10 +658,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "command",
         nargs="?",
-        choices=("validate", "outputs"),
+        choices=("validate", "outputs", "resolve"),
         default="validate",
-        help="validate (default) or outputs",
+        help="validate (default), outputs, or resolve one image service",
     )
+    parser.add_argument("--service", default=None, help="image service name for 'resolve'")
     parser.add_argument("--path", default=str(DEFAULT_CONFIG), help="path to the config file")
     parser.add_argument(
         "--repo-root",
@@ -694,6 +695,29 @@ def main(argv: list[str] | None = None) -> int:
                 write_github_outputs(outputs, stream)
         if not args.quiet:
             print(json.dumps(outputs, indent=2, sort_keys=True))
+        return 0
+
+    if args.command == "resolve":
+        service = args.service
+        if not service:
+            print("error: --service is required for 'resolve'", file=sys.stderr)
+            return 1
+        image = config["images"].get(service)
+        if image is None:
+            known = ", ".join(sorted(config["images"]))
+            print(
+                f"error: unknown image service {service!r}; known services: {known}",
+                file=sys.stderr,
+            )
+            return 1
+        resolved = {
+            "name": service,
+            **image,
+            "project": config["project"]["slug"],
+            "display_name": config["project"]["display_name"],
+            "parameter_prefix": config["aws"]["parameter_prefix"],
+        }
+        print(json.dumps(resolved, sort_keys=True))
         return 0
 
     if not args.quiet:

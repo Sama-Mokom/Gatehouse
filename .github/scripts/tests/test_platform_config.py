@@ -345,6 +345,44 @@ class ValidatorTestCase(unittest.TestCase):
             1,
         )
 
+    def test_cli_resolves_a_service(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+
+        stream = io.StringIO()
+        with redirect_stdout(stream):
+            status = platform_config.main(
+                [
+                    "resolve",
+                    "--service",
+                    "api",
+                    "--path",
+                    str(self.config_path),
+                    "--repo-root",
+                    str(self.root),
+                ]
+            )
+        self.assertEqual(status, 0)
+        resolved = json.loads(stream.getvalue())
+        self.assertEqual(resolved["name"], "api")
+        self.assertEqual(resolved["repository"], "gatehouse/api")
+        self.assertEqual(resolved["smoke"]["path"], "/healthz")
+
+        self.assertEqual(
+            platform_config.main(
+                [
+                    "resolve",
+                    "--service",
+                    "missing",
+                    "--path",
+                    str(self.config_path),
+                    "--repo-root",
+                    str(self.root),
+                ]
+            ),
+            1,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

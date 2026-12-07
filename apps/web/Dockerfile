@@ -24,6 +24,10 @@ ARG APP_BUILD_SHA=0000000000000000000000000000000000000000
 ARG APP_BUILD_TIME=1970-01-01T00:00:00.000Z
 ARG APP_SOURCE_URL=https://github.com/OWNER/REPO
 
+# The runtime entrypoint reads APP_BUILD_SHA when it generates /config.js.
+ENV APP_BUILD_SHA=${APP_BUILD_SHA} \
+    APP_BUILD_TIME=${APP_BUILD_TIME}
+
 LABEL org.opencontainers.image.title="gatehouse/web" \
       org.opencontainers.image.description="Gatehouse demo web shell served by Nginx" \
       org.opencontainers.image.source="${APP_SOURCE_URL}" \
