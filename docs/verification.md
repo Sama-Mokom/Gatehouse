@@ -138,7 +138,17 @@ PY
 # Every third-party uses is pinned to a 40-hex SHA.
 grep -RhoE 'uses: [^ ]+@[^ ]+' .github/workflows .github/actions | \
   grep -vE '@[0-9a-f]{40}' && exit 1 || echo "actions pinned"
+
+# A pull request cannot enter a workflow graph that requests an OIDC token.
+! grep -q 'id-token' .github/workflows/build-image.yml
+! grep -q 'id-token' .github/workflows/config.yml
+grep -q 'id-token' .github/workflows/publish-image.yml
 ```
+
+The wrapper split is deliberate: GitHub validates a called workflow's
+permission requests statically, even for a job that `if:` would skip. A
+reusable workflow containing an `id-token: write` job cannot be called from a
+pull request. See ADR 0005.
 
 The CI `secret scan` job runs gitleaks over files and all history with a pinned
 binary checksum.

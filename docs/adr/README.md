@@ -6,7 +6,7 @@
 | [0002](0002-build-once-promote-by-digest.md) | Build once, promote by digest | Accepted |
 | [0003](0003-immutable-sha-tags-plus-digest-verification.md) | Immutable SHA tags plus digest verification | Accepted |
 | [0004](0004-release-manifest-is-the-deploy-contract.md) | The release manifest is the deploy contract | Accepted |
-| [0005](0005-one-reusable-image-build-workflow.md) | One reusable image-build workflow | Accepted |
+| [0005](0005-one-build-recipe-two-permission-wrappers.md) | One build recipe, two permission wrappers | Accepted |
 | [0006](0006-four-identities-oidc-only.md) | Four identities, OIDC only | Accepted |
 | [0007](0007-fixed-ssm-document-and-host-script.md) | A fixed SSM document and host script | Accepted |
 | [0008](0008-manual-approval-gated-deployment.md) | Manual, approval-gated deployment | Accepted |

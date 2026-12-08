@@ -12,10 +12,12 @@ Read these six files in this order. Each one builds on the previous.
 3. **`platform.config.yaml`** — the one file a fork edits. Everything downstream
    is derived from it: image names, smoke paths, repositories, SSM parameters,
    compose files, and lockfiles.
-4. **`.github/workflows/build-image.yml`** and
-   **`.github/actions/build-image/action.yml`** — the only build recipe. Read
-   the input table and the build/smoke/scan/publish steps. Notice that the
-   validation and publish jobs are separate for permission reasons.
+4. **`.github/actions/build-image/action.yml`** plus the two thin wrappers,
+   **`build-image.yml`** (validation, no OIDC) and **`publish-image.yml`**
+   (publication, OIDC). Read the input table and the build/smoke/scan/publish
+   steps. The recipe is one composite action; the wrappers exist because GitHub
+   statically rejects a called workflow that contains an `id-token` job when the
+   caller is a pull request.
 5. **`deploy-staging.yml`** — the deploy job. Read the selection rules and the
    identity verification. Compare them with `ops/deploy.sh`, which produces the
    evidence.

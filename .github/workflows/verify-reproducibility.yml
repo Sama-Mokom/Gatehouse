@@ -21,7 +21,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: api
-      push: false
       image_tag: ${{ github.sha }}
       scan: false
       file_hash_label: cold-a
@@ -33,7 +32,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: api
-      push: false
       image_tag: ${{ github.sha }}
       scan: false
       file_hash_label: cold-b
@@ -45,7 +43,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: web
-      push: false
       image_tag: ${{ github.sha }}
       scan: false
       file_hash_label: cold-a
@@ -57,7 +54,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: web
-      push: false
       image_tag: ${{ github.sha }}
       scan: false
       file_hash_label: cold-b

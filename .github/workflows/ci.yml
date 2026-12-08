@@ -225,7 +225,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: api
-      push: false
       image_tag: ${{ github.sha }}
       scan: true
       file_hash_label: ""
@@ -239,7 +238,6 @@ jobs:
     uses: ./.github/workflows/build-image.yml
     with:
       service: web
-      push: false
       image_tag: ${{ github.sha }}
       scan: true
       file_hash_label: ""
@@ -253,10 +251,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/build-image.yml
+    uses: ./.github/workflows/publish-image.yml
     with:
       service: api
-      push: true
       image_tag: ${{ github.sha }}
       scan: false
       aws_role_arn: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
@@ -272,10 +269,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: ./.github/workflows/build-image.yml
+    uses: ./.github/workflows/publish-image.yml
     with:
       service: web
-      push: true
       image_tag: ${{ github.sha }}
       scan: false
       aws_role_arn: ${{ vars.AWS_PUBLISH_ROLE_ARN }}

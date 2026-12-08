@@ -61,11 +61,13 @@ exact KMS key, and the exact SNS topic.
 
 ## No AWS on pull requests
 
-PR jobs run with `permissions: contents: read` and call the reusable build
-workflow with `push: false`. The reusable workflow separates its validation job
-(no `id-token`) from its publish job (the only job that can request
-`id-token: write`). A pull request cannot assume any role. The `build-image`
-composite action never configures credentials unless `push` is true.
+PR jobs run with `permissions: contents: read` and call `build-image.yml`,
+which contains no OIDC job at all. Publication is the separate
+`publish-image.yml`, called only by release jobs that grant `id-token: write`.
+GitHub statically validates a called workflow's permission requests, so a pull
+request cannot even call a wrapper that contains an `id-token` job. A pull
+request cannot assume any role. The `build-image` composite action never
+configures credentials unless `push` is true.
 
 ## Secret handling
 

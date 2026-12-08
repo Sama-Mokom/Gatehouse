@@ -1,12 +1,13 @@
-name: build-image (reusable)
+name: build-image (validation, reusable)
 
-# The one image-build recipe. Both the pull-request validation path and the
-# release publication path call this workflow, and both execute the same
-# composite action and the same Dockerfiles.
+# The pull-request validation wrapper around the single build recipe.
 #
-# Why two jobs instead of one: a pull request must never receive an OIDC token.
-# `validate` runs with `contents: read` only; `publish` is the only job that can
-# request `id-token: write`, and callers grant it only on the release path.
+# The recipe itself lives in .github/actions/build-image and is shared with
+# publish-image.yml. GitHub validates a called workflow's permission requests
+# statically, even for jobs that would be skipped, so a reusable workflow that
+# contains an `id-token: write` job cannot be called from a pull request. This
+# wrapper therefore contains no OIDC job at all; publication is a separate
+# wrapper with its own explicit permission grant.
 
 on:
   workflow_call:
@@ -15,12 +16,8 @@ on:
         description: Key in platform.config.yaml > images
         type: string
         required: true
-      push:
-        description: Publish to ECR instead of keeping the image local
-        type: boolean
-        required: true
       image_tag:
-        description: Commit SHA used as the immutable tag and OCI revision
+        description: Commit SHA used as the OCI revision
         type: string
         required: true
       scan:
@@ -33,25 +30,6 @@ on:
         type: string
         required: false
         default: ""
-      aws_role_arn:
-        description: Publisher role ARN (push only)
-        type: string
-        required: false
-        default: ""
-      aws_region:
-        description: AWS region (push only)
-        type: string
-        required: false
-        default: ""
-      aws_account_id:
-        description: Expected AWS account ID (push only)
-        type: string
-        required: false
-        default: ""
-    outputs:
-      digest:
-        description: Published image digest; empty when push is false
-        value: ${{ jobs.publish.outputs.digest }}
 
 permissions:
   contents: read
@@ -59,7 +37,6 @@ permissions:
 jobs:
   validate:
     name: build + smoke + scan (${{ inputs.service }})
-    if: ${{ inputs.push == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -74,39 +51,10 @@ jobs:
         uses: ./.github/actions/build-image
         with:
           service: ${{ inputs.service }}
-          push: ${{ inputs.push }}
+          push: "false"
           image_tag: ${{ inputs.image_tag }}
           scan: ${{ inputs.scan }}
           file_hash_label: ${{ inputs.file_hash_label }}
           aws_role_arn: ""
           aws_region: ""
           aws_account_id: ""
-
-  publish:
-    name: publish (${{ inputs.service }})
-    if: ${{ inputs.push == true }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      digest: ${{ steps.build.outputs.digest }}
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-
-      - name: Build the image once and publish it
-        id: build
-        uses: ./.github/actions/build-image
-        with:
-          service: ${{ inputs.service }}
-          push: ${{ inputs.push }}
-          image_tag: ${{ inputs.image_tag }}
-          scan: ${{ inputs.scan }}
-          file_hash_label: ${{ inputs.file_hash_label }}
-          aws_role_arn: ${{ inputs.aws_role_arn }}
-          aws_region: ${{ inputs.aws_region }}
-          aws_account_id: ${{ inputs.aws_account_id }}

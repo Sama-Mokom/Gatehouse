@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-08
+
+### Fixed
+
+- Split the reusable image workflow into a no-OIDC validation wrapper
+  (`build-image.yml`) and an OIDC publication wrapper (`publish-image.yml`).
+  GitHub statically validates permission requests in called workflows, even for
+  jobs that would be skipped, so the previous single workflow caused every pull
+  request run to fail at startup with
+  `The nested job 'publish' is requesting 'id-token: write', but is only allowed 'id-token: none'.`
+- Documented the two-wrapper decision in ADR 0005 and the structural checks.
+
 ## [1.0.0] - 2026-12-07
 
 ### Added
@@ -58,4 +70,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   monitoring, and an isolated restore test, plus hardened systemd services and
   timers installed by bootstrap.
 
+[1.0.1]: https://github.com/OWNER/REPO/releases/tag/v1.0.1
 [1.0.0]: https://github.com/OWNER/REPO/releases/tag/v1.0.0

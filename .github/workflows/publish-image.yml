@@ -1,0 +1,73 @@
+name: publish-image (reusable)
+
+# The release publication wrapper around the single build recipe
+# (.github/actions/build-image). It is deliberately separate from
+# build-image.yml: GitHub statically validates permission requests in a called
+# workflow, so a reusable workflow containing an `id-token: write` job cannot
+# be called from a pull request even when that job is skipped. Only this
+# wrapper can request an OIDC token, and only release callers grant it.
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: Key in platform.config.yaml > images
+        type: string
+        required: true
+      image_tag:
+        description: Commit SHA used as the immutable tag and OCI revision
+        type: string
+        required: true
+      scan:
+        description: Run Trivy and fail on CRITICAL/HIGH findings
+        type: boolean
+        required: false
+        default: false
+      aws_role_arn:
+        description: Publisher role ARN
+        type: string
+        required: true
+      aws_region:
+        description: AWS region
+        type: string
+        required: true
+      aws_account_id:
+        description: Expected AWS account ID
+        type: string
+        required: true
+    outputs:
+      digest:
+        description: Published image digest
+        value: ${{ jobs.publish.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish (${{ inputs.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Build the image once and publish it
+        id: build
+        uses: ./.github/actions/build-image
+        with:
+          service: ${{ inputs.service }}
+          push: "true"
+          image_tag: ${{ inputs.image_tag }}
+          scan: ${{ inputs.scan }}
+          file_hash_label: ""
+          aws_role_arn: ${{ inputs.aws_role_arn }}
+          aws_region: ${{ inputs.aws_region }}
+          aws_account_id: ${{ inputs.aws_account_id }}

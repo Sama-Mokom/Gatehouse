@@ -12,7 +12,7 @@ prove which commit is running.**
 | Demo API | `apps/api` | Fastify HTTP routes, Drizzle migrations, background worker, scheduler |
 | Demo web | `apps/web` | Vite/React bundle served by Nginx; public config generated at start |
 | CI workflow | `.github/workflows/ci.yml` | Quality gates, PR validation, release publication |
-| Build recipe | `.github/workflows/build-image.yml` + `.github/actions/build-image` | The only image build, smoke test, scan, and publication logic |
+| Build recipe | `.github/actions/build-image` + `build-image.yml` / `publish-image.yml` | One recipe; validation and publication are separate permission wrappers |
 | Release manifest | SSM `/<slug>/releases/<sha>` | The deploy contract: digests, scan status, provenance |
 | Deploy workflow | `.github/workflows/deploy-staging.yml` | Validation, selection, restricted command, evidence verification |
 | Host deploy script | `ops/deploy.sh` | Digest pulls, migrations, recreation, health and identity proof |
@@ -116,7 +116,7 @@ equals the branch tip fetched explicitly at manifest time.
 sequenceDiagram
     participant Dev as Developer
     participant CI as ci.yml
-    participant B as build-image.yml
+    participant B as build-image / publish-image
     participant E as ECR
     participant S as SSM
 
@@ -174,7 +174,7 @@ stable stdout keys and compares them with the release it resolved from SSM.
 | Failure mode | Control |
 |---|---|
 | Ancestor-only deployment | A published manifest is required; the manifest is only written after publication and scanning. |
-| Duplicated build recipes | PR and release paths call the same reusable workflow and composite build recipe. |
+| Duplicated build recipes | PR and release paths call the same composite build action and Dockerfiles; only the permission wrapper differs. |
 | Rebuild on deploy | The deploy workflow has no build step and sends digests. The host pulls those digests. |
 | Build-time secrets | Only identity is baked. Public config is generated at container start; application secrets live in the host env file. |
 | Unverifiable deployment | The SHA is baked into both images, exposed by `/api/version` and `meta[name=app-build]`/`config.js`, verified by the host, and re-verified by the workflow. |

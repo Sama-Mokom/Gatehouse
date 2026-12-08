@@ -73,7 +73,8 @@ change:
    `dockerfile`, `repository`, `ssm_parameter`, `smoke`, and optional `version`
    or `runtime_config`.
 2. `.github/workflows/ci.yml`: add `validate-images-<name>` and
-   `publish-images-<name>` caller jobs that call `build-image.yml`. Add the
+   `publish-images-<name>` caller jobs. The validation job calls
+   `build-image.yml`; the release job calls `publish-image.yml`. Add the
    publish job's digest to `scan-release`, `release-manifest`, and the
    `DIGESTS` object in the manifest step.
 3. `deploy/compose.local.yaml` and `deploy/compose.staging.yaml`: add the

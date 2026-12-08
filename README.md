@@ -49,8 +49,8 @@ flowchart LR
 
 ## What this demonstrates
 
-- **Build once, promote by digest.** The PR path and the release path call the
-  same reusable workflow and the same Dockerfiles.
+- **Build once, promote by digest.** The PR path and the release path execute
+  the same composite build recipe and the same Dockerfiles.
 - **Immutable SHA tags plus digest verification.** Deployments never use
   `latest`, and every manifest digest is checked against ECR before it is used.
 - **OIDC-only cloud access.** Four separate AWS identities for publish, scan,

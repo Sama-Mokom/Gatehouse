@@ -89,18 +89,21 @@ chat webhook is faster but less durable and harder to reconcile.
 body contains the finding table. Closing is automated, which can surprise
 someone who uses issue state as a personal to-do list.
 
-## One reusable build workflow with two jobs
+## One build recipe, two permission wrappers
 
-**Chosen:** one workflow, one composite recipe, two permission-separated jobs.
-The validation job has no OIDC token; the publish job is the only one that can
-assume the publisher role.
+**Chosen:** one composite recipe (`.github/actions/build-image`), with a
+validation wrapper (`build-image.yml`, no OIDC job) and a publication wrapper
+(`publish-image.yml`, the only workflow that requests `id-token: write`).
 
-**Rejected:** a single job with `id-token: write` is shorter but gives pull
-requests a cloud identity they do not need. Two workflows would duplicate the
-recipe.
+**Rejected:** a single reusable workflow containing both jobs. GitHub validates
+permission requests statically even for skipped jobs, so a pull request calling
+it fails at startup with `The nested job 'publish' is requesting 'id-token:
+write', but is only allowed 'id-token: none'`. Granting `id-token: write` to
+every PR caller would make the call valid but gives pull requests a cloud
+identity they do not need.
 
-**Cost:** more YAML and one extra job per build. The alternative is a security
-claim that is not true.
+**Cost:** two thin wrapper files. The recipe, smoke tests, and scan
+configuration remain single-sourced in the composite action.
 
 ## CloudFormation only
 
