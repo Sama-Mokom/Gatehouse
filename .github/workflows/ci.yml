@@ -246,7 +246,10 @@ jobs:
     name: publish image (api)
     if: >-
       github.event_name == 'push' &&
-      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch)
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch) &&
+      vars.AWS_PUBLISH_ROLE_ARN != '' &&
+      vars.AWS_REGION != '' &&
+      vars.AWS_ACCOUNT_ID != ''
     needs: [config, api-quality, compose-config]
     permissions:
       contents: read
@@ -264,7 +267,10 @@ jobs:
     name: publish image (web)
     if: >-
       github.event_name == 'push' &&
-      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch)
+      github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch) &&
+      vars.AWS_PUBLISH_ROLE_ARN != '' &&
+      vars.AWS_REGION != '' &&
+      vars.AWS_ACCOUNT_ID != ''
     needs: [config, web-quality, compose-config]
     permissions:
       contents: read
@@ -308,7 +314,6 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gatehouse-scan-${{ github.run_id }}
           mask-aws-account-id: true
-          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
 
       - name: Log in to ECR
         uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
@@ -437,6 +442,9 @@ jobs:
     if: >-
       github.event_name == 'push' &&
       github.ref == format('refs/heads/{0}', needs.config.outputs.release_branch) &&
+      vars.AWS_PUBLISH_ROLE_ARN != '' &&
+      vars.AWS_REGION != '' &&
+      vars.AWS_ACCOUNT_ID != '' &&
       needs.scan-release.outputs.scan_status == 'passed'
     needs: [config, publish-images-api, publish-images-web, scan-release]
     runs-on: ubuntu-24.04
@@ -481,7 +489,6 @@ jobs:
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: gatehouse-manifest-${{ github.run_id }}
           mask-aws-account-id: true
-          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
 
       - name: Verify each digest exists in ECR under the release tag
         run: |

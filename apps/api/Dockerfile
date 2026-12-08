@@ -34,6 +34,19 @@ WORKDIR /app
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --home-dir /app --shell /usr/sbin/nologin app
 
+# Apply current Debian security updates from the pinned base image, and remove
+# the image's bundled npm/corepack toolchain: the runtime executes the compiled
+# application directly and does not need a package manager. Keeping npm would
+# ship its large transitive dependency tree (tar, sigstore, pacote, ...) in the
+# scanned runtime image.
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && rm -rf /usr/local/lib/node_modules/npm \
+              /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
 COPY --from=prod-deps --chown=app:app /app/node_modules ./node_modules
 COPY --from=build --chown=app:app /app/dist ./dist
 COPY --chown=app:app drizzle ./drizzle

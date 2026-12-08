@@ -94,7 +94,19 @@ runs:
         aws-region: ${{ inputs.aws_region }}
         role-session-name: gatehouse-publish-${{ github.run_id }}
         mask-aws-account-id: true
-        allowed-account-ids: ${{ inputs.aws_account_id }}
+
+    - name: Assert the assumed AWS account
+      if: inputs.push == 'true'
+      shell: bash
+      env:
+        EXPECTED_ACCOUNT: ${{ inputs.aws_account_id }}
+      run: |
+        set -Eeuo pipefail
+        actual="$(aws sts get-caller-identity --query Account --output text)"
+        if [ "$actual" != "$EXPECTED_ACCOUNT" ]; then
+          echo "::error::assumed identity is in account ${actual}, expected ${EXPECTED_ACCOUNT}"
+          exit 1
+        fi
 
     - name: Log in to ECR
       if: inputs.push == 'true'

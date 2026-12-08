@@ -17,8 +17,8 @@ ENV APP_BUILD_SHA=${APP_BUILD_SHA} \
     APP_BUILD_TIME=${APP_BUILD_TIME}
 RUN npm run build
 
-# nginx:1.29.8-alpine
-FROM nginx:1.29.8-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de AS runtime
+# nginx:1.31.0-alpine
+FROM nginx:1.31.0-alpine@sha256:2f07d83bf561b506400dc183b1b2003803e39efbd22451f848adaba14d28c7c7 AS runtime
 
 ARG APP_BUILD_SHA=0000000000000000000000000000000000000000
 ARG APP_BUILD_TIME=1970-01-01T00:00:00.000Z
@@ -36,9 +36,11 @@ LABEL org.opencontainers.image.title="gatehouse/web" \
       org.opencontainers.image.created="${APP_BUILD_TIME}" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-# The official image starts as root. Install a file capability so the
-# unprivileged nginx user can bind port 80, then drop the tool.
-RUN apk add --no-cache libcap \
+# The official image starts as root. Apply current Alpine security updates,
+# then install a file capability so the unprivileged nginx user can bind port
+# 80, and drop the tool.
+RUN apk upgrade --no-cache \
+    && apk add --no-cache libcap \
     && setcap 'cap_net_bind_service=+ep' /usr/sbin/nginx \
     && apk del libcap
 

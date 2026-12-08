@@ -52,7 +52,9 @@ exact KMS key, and the exact SNS topic.
   a parameter.
 - The audience is `sts.amazonaws.com` for all roles.
 - The workflow asserts the caller account with `aws sts get-caller-identity` in
-  addition to the credentials action's `allowed-account-ids`.
+  addition to the role-scoped ARN. The pinned credentials action version does
+  not support `allowed-account-ids`, so the explicit assertion is the defense
+  against a misconfigured role ARN.
 - `mask-aws-account-id: true` is on every credentials/login action.
 - Scheduled workflows run from the default branch. If a fork makes a different
   branch the default, give the scanner its own environment and change its trust

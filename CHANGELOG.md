@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-08
+
+### Fixed
+
+- Hardened both runtime images against the fixed CRITICAL/HIGH findings that
+  blocked the release scan: apply current Debian/Alpine security updates in the
+  runtime stage, remove the unused `npm`/`corepack` toolchain from the API
+  runtime image, and move the web runtime to `nginx:1.31.0-alpine`. The images
+  still build from digest-pinned base images and pass the smoke tests.
+- Publication now skips cleanly when `AWS_PUBLISH_ROLE_ARN`, `AWS_ACCOUNT_ID`,
+  or `AWS_REGION` are not configured yet. Removed the unsupported
+  `allowed-account-ids` input from the pinned credentials action; the explicit
+  STS account assertion remains.
+
 ## [1.0.1] - 2026-12-08
 
 ### Fixed
@@ -70,5 +84,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   monitoring, and an isolated restore test, plus hardened systemd services and
   timers installed by bootstrap.
 
+[1.0.2]: https://github.com/OWNER/REPO/releases/tag/v1.0.2
 [1.0.1]: https://github.com/OWNER/REPO/releases/tag/v1.0.1
 [1.0.0]: https://github.com/OWNER/REPO/releases/tag/v1.0.0
